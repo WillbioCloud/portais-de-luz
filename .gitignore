@@ -1,5 +1,39 @@
+# Dependências e builds
 node_modules/
 dist/
 dist.bundle.js
-.DS_Store
 *.log
+
+# Ambiente e sistema operacional
+.env
+.env.local
+.DS_Store
+Thumbs.db
+
+# IDEs e ferramentas locais
+.vscode/
+.idea/
+.antigravity/
+
+# Modelos 3D pesados e arquivos fonte (mantidos localmente para não estourar o limite do GitHub)
+# Dica: se um .glb estiver otimizado (< 10MB) e você quiser versionar no Git, use:
+#   git add -f public/assets/models/celestial/moon.glb
+*.blend
+*.blend1
+*.fbx
+*.obj
+*.mtl
+*.psd
+*.hdr
+*.exr
+*.tif
+*.tiff
+*.tga
+public/assets/models/**/*.glb
+public/assets/models/**/*.gltf
+public/assets/models/**/*.bin
+public/assets/models/**/*.png
+public/assets/models/**/*.jpg
+public/assets/models/**/*.jpeg
+public/assets/models/**/*.webp
+public/assets/models/**/*.ktx2
