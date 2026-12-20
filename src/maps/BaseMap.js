@@ -24,8 +24,12 @@ export class BaseMap {
     scene.add(this.root);
   }
 
-  configureEnvironment(_scene, _renderer, _bloomPass) {
+  configureEnvironment(_scene, _renderer, _bloomPass, _camera) {
     // Sobrescrito por cada mapa
+  }
+
+  syncCamera(_camera) {
+    // Opcional para mapas com domo celeste de paralaxe infinita
   }
 
   registerPhysics(physicsWorld) {
@@ -77,7 +81,7 @@ export class BaseMap {
 
   onWaterSplash(_worldPos, _intensity) {}
 
-  update(_dt, _elapsedTime, _playerPhysics, _scene, _renderer, _bloomPass) {}
+  update(_dt, _elapsedTime, _playerPhysics, _scene, _renderer, _bloomPass, _camera) {}
 
   dispose(scene) {
     scene.remove(this.root);

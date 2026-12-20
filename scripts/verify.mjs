@@ -9,6 +9,11 @@ import { CharacterPhysics } from '../src/character/CharacterPhysics.js';
 import { Map01_WhiteRoom } from '../src/maps/Map01_WhiteRoom.js';
 import { Map02_BeachIsland } from '../src/maps/Map02_BeachIsland.js';
 import { Map03_CavePreview } from '../src/maps/Map03_CavePreview.js';
+import {
+  REAL_MOON_ANGULAR_DIAMETER_DEG,
+  MOON_VISUAL_MULTIPLIER,
+  MOON_ORBIT_DISTANCE,
+} from '../src/maps/DayNightCycle.js';
 
 function checkNoBoxGeometryInSource() {
   const srcDir = fs.existsSync('./src') ? './src' : '/workspace/game/src';
@@ -209,13 +214,86 @@ function testStage1AndStage2Refined() {
   assert.equal(coco.consumed, true);
   console.log(`✓ Coqueiros detalhados + coco com canudo + fogueira (faíscas + fumaça Sprite) OK.`);
 
-  // 6. Ciclo Dia/Noite + Céu Noturno (1450 estrelas circulares ShaderMaterial + vaga-lumes circulares) + Porta do Portal
+  // 6. Ciclo Dia/Noite + Céu Noturno + Lua Astronômica (paralaxe infinita, tidal locking, fase e halo) + Porta do Portal
+  const testCam = new THREE.PerspectiveCamera(54, 16 / 9, 0.1, 540);
+  testCam.position.set(42, 4.5, -36);
+
+  // Lua próxima ao horizonte (nascer da Lua) -> tonalidade mais quente/dourada-pálida
+  map2.dayNight.paused = true;
+  map2.dayNight.timeOfDay = 0.77;
+  map2.update(0.016, 2, swimPlayer, scene, null, null, testCam);
+  const horizonTintR = map2.dayNight._lunarUniforms.uLunarTint.value.r;
+  const horizonTintB = map2.dayNight._lunarUniforms.uLunarTint.value.b;
+
+  // Lua alta no céu noturno -> branco-prateada pura + paralaxe infinita exata
   map2.dayNight.timeOfDay = 0.0;
-  map2.dayNight.update(0.016, 2, scene, null, null);
+  map2.update(0.016, 4, swimPlayer, scene, null, null, testCam);
+  scene.updateMatrixWorld(true);
+
   assert.equal(map2.getTimeOfDayLabel(), 'Noite');
   assert.equal(map2.dayNight.starMat.isShaderMaterial, true, 'Estrelas devem usar ShaderMaterial circular');
   assert.ok(map2.dayNight.stars.geometry.attributes.position.count >= 1400, 'Céu noturno deve ter 1400+ estrelas');
   assert.equal(map2.fireflyMat.isShaderMaterial, true, 'Vaga-lumes devem usar ShaderMaterial circular');
+
+  // Escala angular astronômica exata e distância de paralaxe infinita
+  const expectedMoonRadius =
+    MOON_ORBIT_DISTANCE *
+    Math.tan(THREE.MathUtils.degToRad((REAL_MOON_ANGULAR_DIAMETER_DEG * MOON_VISUAL_MULTIPLIER) / 2));
+  assert.ok(Math.abs(map2.dayNight.moonRadius - expectedMoonRadius) < 1e-6, 'Raio lunar deve seguir diâmetro angular real');
+
+  const moonWorldPos = new THREE.Vector3();
+  map2.dayNight.moonGroup.getWorldPosition(moonWorldPos);
+  const distCamToMoon = moonWorldPos.distanceTo(testCam.position);
+  assert.ok(
+    Math.abs(distCamToMoon - MOON_ORBIT_DISTANCE) < 1e-3,
+    `Paralaxe infinita: distância câmera->Lua deve ser sempre ${MOON_ORBIT_DISTANCE}m (obtido=${distCamToMoon.toFixed(4)}m)`
+  );
+
+  // Acoplamento de maré (tidal locking): eixo +Z do moonGroup apontando exatamente para camera.position
+  const moonPlusZWorld = new THREE.Vector3(0, 0, 1)
+    .applyMatrix4(map2.dayNight.moonGroup.matrixWorld)
+    .sub(moonWorldPos)
+    .normalize();
+  const toCameraDir = testCam.position.clone().sub(moonWorldPos).normalize();
+  assert.ok(moonPlusZWorld.dot(toCameraDir) > 0.9999, 'Tidal locking deve manter a mesma face voltada para a câmera');
+
+  // Fase lunar gibosa realista (~85-96% iluminada) com luz vinda diretamente da posição real do Sol
+  assert.ok(
+    map2.dayNight.lunarSunDirection.dot(map2.dayNight.sunDirection) > 0.999,
+    'Iluminação da Lua deve vir diretamente da direção real do Sol'
+  );
+  const cosPhase = map2.dayNight.lunarSunDirection.dot(map2.dayNight.moonDirection.clone().negate());
+  const illumFraction = (1 + cosPhase) * 0.5;
+  assert.ok(
+    illumFraction >= 0.85 && illumFraction <= 0.98,
+    `Fase lunar deve ser gibosa realista ~85-98% (obtido=${(illumFraction * 100).toFixed(1)}%)`
+  );
+
+  // Portais da Ilha: estilo madeira de casa ('wood-house') e virados diretamente um para o outro!
+  assert.equal(map2.returnPortal.variant, 'wood-house', 'Portal de retorno deve usar estilo madeira de casa');
+  assert.equal(map2.cavePortal.variant, 'wood-house', 'Portal da caverna deve usar estilo madeira de casa');
+  const dirRetToCave = map2.cavePortal.position.clone().sub(map2.returnPortal.position).setY(0).normalize();
+  const retForward = new THREE.Vector3(Math.sin(map2.returnPortal.rotationY), 0, Math.cos(map2.returnPortal.rotationY));
+  const caveForward = new THREE.Vector3(Math.sin(map2.cavePortal.rotationY), 0, Math.cos(map2.cavePortal.rotationY));
+  assert.ok(retForward.dot(dirRetToCave) > 0.9999, 'Portal de retorno deve olhar diretamente para o portal da caverna');
+  assert.ok(caveForward.dot(dirRetToCave.clone().negate()) > 0.9999, 'Portal da caverna deve olhar diretamente para o portal de retorno');
+
+  // Material de regolito lunar fosco (não MeshBasicMaterial), halo Sprite e espalhamento atmosférico no horizonte
+  const zenithTintR = map2.dayNight._lunarUniforms.uLunarTint.value.r;
+  const zenithTintB = map2.dayNight._lunarUniforms.uLunarTint.value.b;
+  assert.ok(
+    horizonTintR / horizonTintB > zenithTintR / zenithTintB,
+    'Lua próxima ao horizonte deve ter relação R/B mais quente que no zênite'
+  );
+  assert.equal(map2.dayNight.moonFallbackMesh.material.isMeshStandardMaterial, true, 'Lua deve usar MeshStandardMaterial PBR');
+  assert.ok(map2.dayNight.moonFallbackMesh.material.roughness >= 0.92, 'Regolito lunar deve ter roughness >= 0.92');
+  assert.equal(map2.dayNight.moonFallbackMesh.material.metalness, 0.0, 'Regolito lunar deve ter metalness = 0');
+  assert.equal(map2.dayNight.moonFallbackMesh.material.fog, false, 'Material lunar deve ter fog = false');
+  assert.ok(map2.dayNight.moonHaloSprite?.isSprite, 'Halo lunar atmosférico deve ser THREE.Sprite');
+  assert.equal(map2.dayNight.moonHaloSprite.material.blending, THREE.AdditiveBlending);
+  assert.equal(map2.dayNight.moonHaloSprite.material.depthWrite, false);
+  assert.equal(map2.dayNight.moonHaloSprite.material.fog, false);
+
   const doorCenter = map2.cavePortal.getWorldCenter(new THREE.Vector3());
   interactions.update(map2.getInteractables(), doorCenter, true, { map: map2 });
   for (let i = 0; i < 120; i++) map2.cavePortal.update(1 / 60, i / 60, doorCenter);

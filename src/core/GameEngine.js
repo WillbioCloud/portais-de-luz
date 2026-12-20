@@ -157,7 +157,6 @@ export class GameEngine {
 
     const nextMap = createMapById(mapId);
     nextMap.build(this.scene);
-    nextMap.configureEnvironment(this.scene, this.renderer, this.bloomPass);
     nextMap.registerPhysics(this.physicsWorld);
     this.currentMap = nextMap;
 
@@ -172,6 +171,7 @@ export class GameEngine {
     this.characterModel.root.rotation.y = spawn.facingYaw;
     this.characterModel.resetCape();
     this.skyCamera.snapBehind(spawn.position, spawn.facingYaw);
+    nextMap.configureEnvironment(this.scene, this.renderer, this.bloomPass, this.camera);
 
     this.soundEngine.setAmbience(nextMap.ambience);
     this.ui.onMapLoaded?.(nextMap);
@@ -241,7 +241,8 @@ export class GameEngine {
         this.playerPhysics,
         this.scene,
         this.renderer,
-        this.bloomPass
+        this.bloomPass,
+        this.camera
       );
 
       if (!this.portalSystem.isTransitioning) {
@@ -276,6 +277,7 @@ export class GameEngine {
       this.physicsWorld,
       this.portalSystem.activeProximity
     );
+    this.currentMap?.syncCamera?.(this.camera);
 
     // 7. Renderização
     if (this.composer) {

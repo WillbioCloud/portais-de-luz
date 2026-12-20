@@ -65,6 +65,7 @@ export class Map02_BeachIsland extends BaseMap {
     this.fireSparks = [];
     this.fireSmoke = [];
     this.seagulls = [];
+    this.windTufts = [];
     this.lanternLights = [];
     this.fireflies = null;
     this.fireflyUniforms = null;
@@ -175,45 +176,52 @@ export class Map02_BeachIsland extends BaseMap {
     this._buildSeagulls();
     this._buildFireflies();
 
-    // 10. Portais da ilha (Retorno Sala Branca + Portal com Porta Interativa para Caverna)
+    // 10. Portais de madeira estilo porta de casa, virados diretamente um para o outro através da ilha!
     const retX = -9.5;
     const retZ = 8.8;
     const retY = this._computeTerrainHeight(retX, retZ);
+
+    const caveX = 6.8;
+    const caveZ = -7.8;
+    const caveY = this._computeTerrainHeight(caveX, caveZ);
+
+    const retFacingCaveYaw = Math.atan2(caveX - retX, caveZ - retZ);
+    const caveFacingRetYaw = Math.atan2(retX - caveX, retZ - caveZ);
+
     this.returnPortal = new Portal({
       id: 'portal-beach-to-white',
+      variant: 'wood-house',
+      staticOpenDoor: true,
       targetMapId: 'white-room',
       targetSpawnId: 'from-beach',
       label: 'Retornar à Sala Branca',
       hasDoor: false,
       position: [retX, retY, retZ],
-      rotationY: 0.72,
+      rotationY: retFacingCaveYaw,
       colorPrimary: '#ffffff',
-      colorSecondary: '#dce9fa',
+      colorSecondary: '#e4effc',
       colorRim: '#ffffff',
-      stoneColor: '#e8dec9',
-      accentColor: '#d0a864',
+      frameWoodColor: '#7a5234',
+      doorWoodColor: '#8b5e3c',
     });
     this.root.add(this.returnPortal.group);
     this.portals.push(this.returnPortal);
 
-    const caveX = 6.8;
-    const caveZ = -7.8;
-    const caveY = this._computeTerrainHeight(caveX, caveZ);
     this.cavePortal = new Portal({
       id: 'portal-beach-to-cave',
+      variant: 'wood-house',
       targetMapId: 'dark-cave',
       targetSpawnId: 'from-beach',
       label: 'Portal para a Caverna',
       doorLabel: 'Abrir porta do portal',
       hasDoor: true,
       position: [caveX, caveY, caveZ],
-      rotationY: -0.62,
+      rotationY: caveFacingRetYaw,
       colorPrimary: '#6d54a8',
       colorSecondary: '#ffaa55',
       colorRim: '#ffe8c2',
-      stoneColor: '#cfc4b4',
-      accentColor: '#c99352',
-      doorWoodColor: '#6f482b',
+      frameWoodColor: '#6d472c',
+      doorWoodColor: '#7f5436',
     });
     this.root.add(this.cavePortal.group);
     this.portals.push(this.cavePortal);
@@ -559,20 +567,27 @@ export class Map02_BeachIsland extends BaseMap {
       }
     });
 
-    // Lanterna aconchegante pendurada na estaca final do píer (acende no pôr do sol/noite!)
+    // Lanterna artesanal pendurada em braço de madeira na estaca final do píer
     const endPost = rightTopPts[rightTopPts.length - 1];
-    const orbMat = new THREE.MeshStandardMaterial({
-      color: '#fff4d2',
-      emissive: new THREE.Color('#ffbe66'),
-      emissiveIntensity: 0.25,
-      roughness: 0.2,
-    });
-    const pierOrb = new THREE.Mesh(new THREE.SphereGeometry(0.15, 16, 14), orbMat);
-    pierOrb.position.set(endPost.x, endPost.y + 0.42, endPost.z);
-    pierGroup.add(pierOrb);
+    const armCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(endPost.x, endPost.y + 0.36, endPost.z),
+      new THREE.Vector3(endPost.x + dirX * 0.14, endPost.y + 0.62, endPost.z + dirZ * 0.14),
+      new THREE.Vector3(endPost.x + dirX * 0.34, endPost.y + 0.54, endPost.z + dirZ * 0.34),
+    ]);
+    const armMesh = new THREE.Mesh(new THREE.TubeGeometry(armCurve, 10, 0.042, 8, false), pilingMat);
+    armMesh.castShadow = true;
+    pierGroup.add(armMesh);
+
+    const pierHookTip = new THREE.Vector3(
+      endPost.x + dirX * 0.34,
+      endPost.y + 0.54,
+      endPost.z + dirZ * 0.34
+    );
+    const { lanternGroup: pierLantern, orbMat, lightPos: pierLightPos } = this._createArtisanalLanternUnit(pierHookTip, 0.22);
+    pierGroup.add(pierLantern);
 
     const pierLight = new THREE.PointLight('#ffbf69', 0, 12, 1.7);
-    pierLight.position.copy(pierOrb.position);
+    pierLight.position.copy(pierLightPos);
     pierGroup.add(pierLight);
     this.lanternLights.push({ light: pierLight, orbMat });
 
@@ -873,14 +888,24 @@ export class Map02_BeachIsland extends BaseMap {
     crownGroup.position.copy(crownPos);
     pivot.add(crownGroup);
 
-    // Coração fibroso da copa (onde as palmas e cocos brotam)
+    // Coração fibroso da copa + bainhas trançadas naturais envolvendo o topo do tronco
     const heartMat = new THREE.MeshStandardMaterial({ color: '#5c432b', roughness: 0.95 });
+    const fiberBootMat = new THREE.MeshStandardMaterial({ color: '#73563a', roughness: 0.92 });
     const heart = new THREE.Mesh(new THREE.SphereGeometry(0.32, 16, 14), heartMat);
-    heart.scale.set(1.0, 1.25, 1.0);
-    heart.position.y = -0.05;
+    heart.scale.set(1.0, 1.28, 1.0);
+    heart.position.y = -0.04;
     crownGroup.add(heart);
 
-    // Constrói 10 palmas ricas com nervura central curva + folíolos individuais inclinados!
+    for (let b = 0; b < 6; b++) {
+      const ba = (b / 6) * Math.PI * 2 + 0.3;
+      const boot = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.38, 7), fiberBootMat);
+      boot.position.set(Math.cos(ba) * 0.16, -0.26, Math.sin(ba) * 0.16);
+      boot.rotation.z = -Math.cos(ba) * 0.28;
+      boot.rotation.x = Math.sin(ba) * 0.28;
+      crownGroup.add(boot);
+    }
+
+    // Constrói 12 palmas em 3 camadas naturais (copa jovem alta, arco médio e palmas inferiores caídas)
     const frondPositions = [];
     const frondColors = [];
     const frondIndices = [];
@@ -888,24 +913,25 @@ export class Map02_BeachIsland extends BaseMap {
 
     const cStem = new THREE.Color('#6f9642');
     const cLeafMid = new THREE.Color('#478f48');
-    const cLeafSun = new THREE.Color('#74b554');
-    const cLeafTip = new THREE.Color('#3c783f');
+    const cLeafSun = new THREE.Color('#7dc058');
+    const cLeafTip = new THREE.Color('#39743c');
     const tmpC = new THREE.Color();
 
-    const frondCount = 10;
+    const frondCount = 12;
     const stemMat = new THREE.MeshStandardMaterial({ color: '#6b8e43', roughness: 0.75 });
 
     for (let f = 0; f < frondCount; f++) {
-      const isLower = f % 2 === 0;
-      const angle = (f / frondCount) * Math.PI * 2 + idx * 0.37;
+      const tier = f % 3; // 0 = inferior arqueada, 1 = intermediária, 2 = superior solar
+      const isLower = tier === 0;
+      const angle = (f / frondCount) * Math.PI * 2 + idx * 0.37 + tier * 0.09;
       const dirX = Math.cos(angle);
       const dirZ = Math.sin(angle);
       const sideX = -dirZ;
       const sideZ = dirX;
 
-      const len = isLower ? 2.85 : 2.35;
-      const peakY = isLower ? 0.68 : 1.05;
-      const tipY = isLower ? -0.78 : -0.15;
+      const len = tier === 0 ? 2.95 : tier === 1 ? 2.65 : 2.22;
+      const peakY = tier === 0 ? 0.62 : tier === 1 ? 0.92 : 1.22;
+      const tipY = tier === 0 ? -0.88 : tier === 1 ? -0.38 : 0.12;
 
       const spineCurve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(0, 0.06, 0),
@@ -1326,7 +1352,7 @@ export class Map02_BeachIsland extends BaseMap {
       group.add(tip);
     }
 
-    // 4. Chamas orgânicas vivas em ShaderMaterial (3 línguas entrelaçadas de fogo real!)
+    // 4. Chamas translúcidas orgânicas em AdditiveBlending (sem silhueta de cone opaco!)
     const flameGroup = new THREE.Group();
     group.add(flameGroup);
 
@@ -1338,82 +1364,100 @@ export class Map02_BeachIsland extends BaseMap {
       uniforms: flameUniforms,
       transparent: true,
       depthWrite: false,
-      blending: THREE.NormalBlending,
+      blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide,
       vertexShader: /* glsl */ `
         varying vec2 vUv;
         varying float vHeight;
+        varying vec3 vNormalView;
+        varying vec3 vViewDir;
         uniform float uTime;
         void main() {
           vUv = uv;
           vec3 p = position;
-          float h = clamp(p.y / 1.15, 0.0, 1.0);
+          float h = clamp(p.y / 1.18, 0.0, 1.0);
           vHeight = h;
-          float swayX = sin(uTime * 6.8 + p.y * 5.2 + p.z * 4.0) * 0.14 * h * h;
-          float swayZ = cos(uTime * 5.9 + p.y * 4.8 + p.x * 4.0) * 0.12 * h * h;
-          float pinch = mix(1.0, 0.22, pow(h, 1.35));
-          p.x = p.x * pinch + swayX;
-          p.z = p.z * pinch + swayZ;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+          float tongue = sin(atan(p.z, p.x) * 3.0 + uTime * 5.2 - h * 4.5) * 0.055 * sin(h * 3.14159);
+          float swayX = sin(uTime * 7.2 + p.y * 5.6 + p.z * 4.2) * 0.15 * h * h;
+          float swayZ = cos(uTime * 6.1 + p.y * 5.0 + p.x * 4.2) * 0.13 * h * h;
+          float pinch = mix(1.0, 0.12, pow(h, 1.25));
+          p.x = (p.x + tongue) * pinch + swayX;
+          p.z = (p.z + tongue) * pinch + swayZ;
+          vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+          vNormalView = normalize(normalMatrix * normal);
+          vViewDir = normalize(-mvPos.xyz);
+          gl_Position = projectionMatrix * mvPos;
         }
       `,
       fragmentShader: /* glsl */ `
         varying vec2 vUv;
         varying float vHeight;
+        varying vec3 vNormalView;
+        varying vec3 vViewDir;
         uniform float uTime;
         void main() {
-          float n1 = sin(vUv.x * 18.0 + uTime * 7.5 + vHeight * 8.0) * 0.5 + 0.5;
-          float n2 = cos(vHeight * 12.0 - uTime * 9.2 + sin(vUv.x * 10.0)) * 0.5 + 0.5;
-          float shape = (1.0 - vHeight) * (0.68 + n1 * 0.25 + n2 * 0.22);
-          float alpha = smoothstep(0.22, 0.68, shape) * smoothstep(0.0, 0.14, vHeight);
+          float facing = pow(abs(dot(normalize(vNormalView), normalize(vViewDir))), 0.85);
+          float n1 = sin(vUv.x * 18.849 + uTime * 8.2 + vHeight * 9.0) * 0.5 + 0.5;
+          float n2 = cos(vHeight * 13.0 - uTime * 10.4 + sin(vUv.x * 12.566)) * 0.5 + 0.5;
+          float wisp = smoothstep(0.26, 0.82, (1.0 - vHeight * 0.92) * (0.58 + n1 * 0.30 + n2 * 0.26));
+          float alpha = wisp * facing * smoothstep(0.0, 0.16, vHeight) * smoothstep(1.0, 0.52, vHeight);
 
-          vec3 coreCol = vec3(1.18, 0.96, 0.45); // dourado quente sem estourar tudo em branco
-          vec3 midCol = vec3(1.05, 0.42, 0.06);  // laranja fogo rico
-          vec3 tipCol = vec3(0.72, 0.12, 0.02);  // pontas rubi
+          vec3 coreCol = vec3(1.05, 0.82, 0.34);
+          vec3 midCol = vec3(0.96, 0.36, 0.05);
+          vec3 tipCol = vec3(0.58, 0.09, 0.01);
 
-          vec3 col = mix(coreCol, midCol, smoothstep(0.08, 0.48, vHeight));
-          col = mix(col, tipCol, smoothstep(0.45, 0.90, vHeight));
-          gl_FragColor = vec4(col, alpha * 0.88);
+          vec3 col = mix(coreCol, midCol, smoothstep(0.06, 0.46, vHeight));
+          col = mix(col, tipCol, smoothstep(0.44, 0.92, vHeight));
+          gl_FragColor = vec4(col * alpha * 0.92, alpha * 0.85);
         }
       `,
     });
 
-    // Geometria em gota orgânica via LatheGeometry (zero cones rígidos!)
     const flameProfile = [
       new THREE.Vector2(0.01, 0.0),
-      new THREE.Vector2(0.32, 0.14),
-      new THREE.Vector2(0.34, 0.32),
-      new THREE.Vector2(0.24, 0.62),
-      new THREE.Vector2(0.11, 0.92),
-      new THREE.Vector2(0.01, 1.15),
+      new THREE.Vector2(0.28, 0.14),
+      new THREE.Vector2(0.31, 0.30),
+      new THREE.Vector2(0.21, 0.62),
+      new THREE.Vector2(0.09, 0.94),
+      new THREE.Vector2(0.008, 1.18),
     ];
-    const flameGeo = new THREE.LatheGeometry(flameProfile, 18);
+    const flameGeo = new THREE.LatheGeometry(flameProfile, 20);
 
     const fMain = new THREE.Mesh(flameGeo, flameMat);
     fMain.position.y = 0.12;
     flameGroup.add(fMain);
 
     const fSide1 = new THREE.Mesh(flameGeo, flameMat);
-    fSide1.scale.set(0.68, 0.78, 0.68);
-    fSide1.position.set(0.14, 0.12, -0.09);
-    fSide1.rotation.y = 2.1;
+    fSide1.scale.set(0.72, 0.84, 0.72);
+    fSide1.position.set(0.13, 0.12, -0.09);
+    fSide1.rotation.set(0.08, 2.1, -0.1);
     flameGroup.add(fSide1);
 
     const fSide2 = new THREE.Mesh(flameGeo, flameMat);
-    fSide2.scale.set(0.62, 0.72, 0.62);
-    fSide2.position.set(-0.14, 0.12, 0.11);
-    fSide2.rotation.y = 4.2;
+    fSide2.scale.set(0.66, 0.76, 0.66);
+    fSide2.position.set(-0.13, 0.12, 0.11);
+    fSide2.rotation.set(-0.09, 4.2, 0.08);
     flameGroup.add(fSide2);
+
+    const fSide3 = new THREE.Mesh(flameGeo, flameMat);
+    fSide3.scale.set(0.54, 0.64, 0.54);
+    fSide3.position.set(0.03, 0.14, 0.14);
+    fSide3.rotation.set(0.1, 1.05, 0.06);
+    flameGroup.add(fSide3);
 
     const fireLight = new THREE.PointLight('#ff8f3a', 3.6, 17, 1.55);
     fireLight.position.set(0, 1.15, 0);
     group.add(fireLight);
 
-    // 5. Dois bancos aconchegantes de tronco praiano ao redor da fogueira + esteira circular trançada
+    // 5. Dois bancos rústicos de tronco com apoios entalhados e topo de madeira clara + esteira trançada
     const benchMat = new THREE.MeshStandardMaterial({
       color: '#b79c7d',
       map: this._woodTex,
       roughness: 0.88,
+    });
+    const endGrainMat = new THREE.MeshStandardMaterial({
+      color: '#dfc9a6',
+      roughness: 0.84,
     });
     [
       { dx: -2.25, dz: 1.45, rot: 0.62 },
@@ -1422,18 +1466,36 @@ export class Map02_BeachIsland extends BaseMap {
       const bx = x + b.dx;
       const bz = z + b.dz;
       const by = this._computeTerrainHeight(bx, bz);
+      const benchGroup = new THREE.Group();
+      benchGroup.position.set(bx, by, bz);
+      benchGroup.rotation.y = b.rot;
+
       const benchCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(-0.95, 0.16, 0.06),
-        new THREE.Vector3(0, 0.22, -0.05),
-        new THREE.Vector3(0.95, 0.16, 0.05),
+        new THREE.Vector3(-0.95, 0.24, 0.04),
+        new THREE.Vector3(0, 0.27, -0.04),
+        new THREE.Vector3(0.95, 0.24, 0.04),
       ]);
-      const bench = new THREE.Mesh(new THREE.TubeGeometry(benchCurve, 14, 0.22, 12, false), benchMat);
-      bench.position.set(bx, by, bz);
-      bench.rotation.y = b.rot;
+      const bench = new THREE.Mesh(new THREE.TubeGeometry(benchCurve, 14, 0.20, 14, false), benchMat);
       bench.castShadow = true;
       bench.receiveShadow = true;
-      this.root.add(bench);
-      // Bancos também são baixinhos e escaláveis!
+      benchGroup.add(bench);
+
+      // Tampas de cerne claro nas duas extremidades + 2 tocos de sustentação na areia
+      [-0.95, 0.95].forEach((ex) => {
+        const cap = new THREE.Mesh(new THREE.CircleGeometry(0.195, 14), endGrainMat);
+        cap.rotation.y = ex > 0 ? Math.PI / 2 : -Math.PI / 2;
+        cap.position.set(ex, 0.24, 0.04);
+        benchGroup.add(cap);
+      });
+      [-0.62, 0.62].forEach((sx) => {
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.16, 0.24, 10), benchMat);
+        leg.position.set(sx, 0.09, 0);
+        leg.castShadow = true;
+        benchGroup.add(leg);
+      });
+
+      this.root.add(benchGroup);
+      // Bancos continuam baixinhos e escaláveis!
       this.climbableRocks.push({
         x: bx,
         z: bz,
@@ -1495,151 +1557,484 @@ export class Map02_BeachIsland extends BaseMap {
     });
   }
 
-  _buildCoastalLanterns() {
-    const spots = [
-      { x: -3.5, z: 4.5 },
-      { x: 1.5, z: -1.8 },
-      { x: 4.2, z: -5.2 },
+  /**
+   * Cria uma luminária suspensa artesanal estilo Sky (corda + argola + chapéu cônico curvo +
+   * gaiola delicada de bronze envelhecido + cúpula vítrea quente) conectada fisicamente ao gancho!
+   */
+  _createArtisanalLanternUnit(hookWorldPos, cordLen = 0.20) {
+    const lanternGroup = new THREE.Group();
+    lanternGroup.position.copy(hookWorldPos);
+
+    const ropeMat = new THREE.MeshStandardMaterial({ color: '#cbb183', roughness: 0.92 });
+    const frameMat = new THREE.MeshStandardMaterial({
+      color: '#6b4f35',
+      roughness: 0.55,
+      metalness: 0.35,
+    });
+    const orbMat = new THREE.MeshStandardMaterial({
+      color: '#fff5d8',
+      emissive: new THREE.Color('#ffbd63'),
+      emissiveIntensity: 0.24,
+      roughness: 0.20,
+    });
+
+    // Corda trançada do gancho até o topo da lanterna
+    const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, cordLen, 8), ropeMat);
+    cord.position.y = -cordLen * 0.5;
+    lanternGroup.add(cord);
+
+    const topRing = new THREE.Mesh(new THREE.TorusGeometry(0.032, 0.008, 8, 16), frameMat);
+    topRing.position.y = -cordLen;
+    lanternGroup.add(topRing);
+
+    // Chapéu cônico suavemente curvado (estilo lanterna costeira poética)
+    const capPts = [
+      new THREE.Vector2(0.008, 0.11),
+      new THREE.Vector2(0.06, 0.08),
+      new THREE.Vector2(0.145, 0.03),
+      new THREE.Vector2(0.215, 0.0),
+      new THREE.Vector2(0.19, -0.014),
     ];
-    const postMat = new THREE.MeshStandardMaterial({ color: '#8d6e4c', map: this._woodTex, roughness: 0.85 });
-    const glassMat = new THREE.MeshStandardMaterial({
-      color: '#fff4d2',
-      emissive: new THREE.Color('#ffbe66'),
-      emissiveIntensity: 0.2,
-      roughness: 0.22,
+    const cap = new THREE.Mesh(new THREE.LatheGeometry(capPts, 18), frameMat);
+    cap.position.y = -cordLen - 0.06;
+    cap.castShadow = true;
+    lanternGroup.add(cap);
+
+    // Núcleo luminoso de vidro fosco quente
+    const orbCenterY = -cordLen - 0.175;
+    const orb = new THREE.Mesh(new THREE.SphereGeometry(0.125, 16, 14), orbMat);
+    orb.scale.set(0.94, 1.12, 0.94);
+    orb.position.y = orbCenterY;
+    lanternGroup.add(orb);
+
+    // 4 hastes finas curvas envolvendo o vidro + base com pingente
+    for (let k = 0; k < 4; k++) {
+      const ka = (k / 4) * Math.PI * 2 + Math.PI * 0.25;
+      const ribCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(Math.cos(ka) * 0.13, -cordLen - 0.065, Math.sin(ka) * 0.13),
+        new THREE.Vector3(Math.cos(ka) * 0.145, orbCenterY, Math.sin(ka) * 0.145),
+        new THREE.Vector3(Math.cos(ka) * 0.075, -cordLen - 0.30, Math.sin(ka) * 0.075),
+      ]);
+      const rib = new THREE.Mesh(new THREE.TubeGeometry(ribCurve, 8, 0.008, 6, false), frameMat);
+      lanternGroup.add(rib);
+    }
+
+    const bottomCup = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.065, 14), frameMat);
+    bottomCup.rotation.x = Math.PI;
+    bottomCup.position.y = -cordLen - 0.315;
+    lanternGroup.add(bottomCup);
+
+    const lightPos = hookWorldPos.clone().add(new THREE.Vector3(0, orbCenterY, 0));
+    return { lanternGroup, orbMat, lightPos };
+  }
+
+  _buildCoastalLanterns() {
+    // Dispostas suavemente ao longo da trilha natural entre os dois portais de madeira
+    const spots = [
+      { x: -6.4, z: 6.1, rot: 0.65 },
+      { x: -3.5, z: 4.5, rot: 0.35 },
+      { x: 1.5, z: -1.8, rot: -2.35 },
+      { x: 4.2, z: -5.2, rot: -2.15 },
+    ];
+    const postMat = new THREE.MeshStandardMaterial({ color: '#7e5f40', map: this._woodTex, roughness: 0.86 });
+    const ropeMat = new THREE.MeshStandardMaterial({ color: '#d0b889', roughness: 0.92 });
+    const baseStoneMat = new THREE.MeshStandardMaterial({
+      color: '#9c9589',
+      map: this._rockTex.map,
+      roughness: 0.9,
     });
 
     spots.forEach((s) => {
       const y = this._computeTerrainHeight(s.x, s.z);
+      const holder = new THREE.Group();
+      holder.position.set(s.x, y - 0.04, s.z);
+      holder.rotation.y = s.rot;
+      this.root.add(holder);
+
+      // Pedra de base engastada na areia/grama
+      const baseRock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.18, 1), baseStoneMat);
+      baseRock.scale.set(1.3, 0.55, 1.2);
+      baseRock.position.y = 0.06;
+      baseRock.castShadow = true;
+      baseRock.receiveShadow = true;
+      holder.add(baseRock);
+
+      // Poste de madeira curvado com afinamento orgânico da base até o gancho
       const curve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(0, 0, 0),
-        new THREE.Vector3(0.08, 0.9, 0),
-        new THREE.Vector3(0.28, 1.58, 0),
-        new THREE.Vector3(0.52, 1.44, 0),
+        new THREE.Vector3(0.05, 0.92, 0),
+        new THREE.Vector3(0.24, 1.66, 0),
+        new THREE.Vector3(0.50, 1.72, 0),
+        new THREE.Vector3(0.58, 1.56, 0),
       ]);
-      const post = new THREE.Mesh(new THREE.TubeGeometry(curve, 16, 0.055, 10, false), postMat);
-      post.position.set(s.x, y - 0.05, s.z);
-      post.castShadow = true;
-      this.root.add(post);
+      const postGeo = new THREE.TubeGeometry(curve, 20, 0.068, 10, false);
+      const pPos = postGeo.attributes.position;
+      for (let i = 0; i < pPos.count; i++) {
+        const py = pPos.getY(i);
+        const t = clamp(py / 1.72, 0, 1);
+        const c = curve.getPoint(Math.min(0.98, t * 0.85));
+        const taper = THREE.MathUtils.lerp(1.18, 0.58, t);
+        if (t < 0.78) {
+          pPos.setXYZ(i, c.x + (pPos.getX(i) - c.x) * taper, py, c.z + (pPos.getZ(i) - c.z) * taper);
+        }
+      }
+      postGeo.computeVertexNormals();
 
-      const orbMat = glassMat.clone();
-      const orb = new THREE.Mesh(new THREE.SphereGeometry(0.14, 16, 14), orbMat);
-      orb.position.set(s.x + 0.52, y + 1.28, s.z);
-      this.root.add(orb);
+      const post = new THREE.Mesh(postGeo, postMat);
+      post.castShadow = true;
+      post.receiveShadow = true;
+      holder.add(post);
+
+      // Amarração de corda no pescoço do poste
+      [0.22, 1.32].forEach((ly, li) => {
+        const lashing = new THREE.Mesh(new THREE.TorusGeometry(li === 0 ? 0.075 : 0.052, 0.014, 8, 16), ropeMat);
+        lashing.rotation.x = Math.PI / 2;
+        lashing.position.set(li === 0 ? 0.01 : 0.14, ly, 0);
+        holder.add(lashing);
+      });
+
+      holder.updateMatrixWorld(true);
+      const hookWorld = new THREE.Vector3(0.58, 1.56, 0).applyMatrix4(holder.matrixWorld);
+      const { lanternGroup, orbMat, lightPos } = this._createArtisanalLanternUnit(hookWorld, 0.16);
+      this.root.add(lanternGroup);
 
       const light = new THREE.PointLight('#ffbd69', 0, 9.5, 1.8);
-      light.position.copy(orb.position);
+      light.position.copy(lightPos);
       this.root.add(light);
 
       this.lanternLights.push({ light, orbMat });
     });
   }
 
-  _buildFloraAndBeachMicroDetails() {
-    // 1. Arbustos tropicais de folhas largas + flores de hibisco coral/amarelas
-    const bushMat = new THREE.MeshStandardMaterial({ color: '#458a48', roughness: 0.68, side: THREE.DoubleSide });
-    const coralFlowerMat = new THREE.MeshStandardMaterial({ color: '#ff6f69', roughness: 0.48, side: THREE.DoubleSide });
-    const goldFlowerMat = new THREE.MeshStandardMaterial({ color: '#ffd35a', roughness: 0.48, side: THREE.DoubleSide });
+  /**
+   * Cria geometria orgânica de folha lanceolada arqueada com vinco central (samambaias / capim costeiro).
+   */
+  _createArchedLeafBladeGeo(length = 0.78, width = 0.13, archHeight = 0.36, droopTip = 0.10) {
+    const segs = 6;
+    const positions = [];
+    const colors = [];
+    const indices = [];
 
-    for (let b = 0; b < 24; b++) {
-      const a = (b / 24) * Math.PI * 2 + 0.18;
-      const r = 4.2 + (b % 5) * 2.3;
-      const bx = Math.cos(a) * r + 1.5;
-      const bz = Math.sin(a) * r - 1.5;
+    const cBase = new THREE.Color('#2f6a37');
+    const cMid = new THREE.Color('#4d9948');
+    const cTip = new THREE.Color('#80c45a');
+    const tmp = new THREE.Color();
+
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      const z = t * length;
+      const y = Math.sin(t * Math.PI * 0.82) * archHeight - t * t * droopTip;
+      const w = Math.sin(Math.pow(t, 0.72) * Math.PI) * width;
+      const fold = w * 0.22;
+
+      positions.push(-w, y, z);
+      positions.push(0, y + fold, z);
+      positions.push(w, y, z);
+
+      tmp.copy(cBase).lerp(cMid, clamp(t * 1.4, 0, 1)).lerp(cTip, Math.max(0, (t - 0.45) / 0.55));
+      for (let k = 0; k < 3; k++) {
+        const boost = k === 1 ? 1.08 : 0.96;
+        colors.push(tmp.r * boost, tmp.g * boost, tmp.b * boost);
+      }
+    }
+
+    for (let i = 0; i < segs; i++) {
+      const r0 = i * 3;
+      const r1 = (i + 1) * 3;
+      indices.push(r0, r1, r0 + 1, r0 + 1, r1, r1 + 1);
+      indices.push(r0 + 1, r1 + 1, r0 + 2, r0 + 2, r1 + 1, r1 + 2);
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  _buildFloraAndBeachMicroDetails() {
+    // 1. Samambaias tropicais em camadas + flores de hibisco COM CAULE REAL (zero flores flutuando no ar!)
+    const foliageMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.62,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+    });
+    const stemMat = new THREE.MeshStandardMaterial({ color: '#467d3b', roughness: 0.74 });
+    const coralFlowerMat = new THREE.MeshStandardMaterial({ color: '#ff6f69', roughness: 0.44, side: THREE.DoubleSide });
+    const goldFlowerMat = new THREE.MeshStandardMaterial({ color: '#ffd35a', roughness: 0.44, side: THREE.DoubleSide });
+    const pearlFlowerMat = new THREE.MeshStandardMaterial({ color: '#fff4e6', roughness: 0.42, side: THREE.DoubleSide });
+    const stamenMat = new THREE.MeshStandardMaterial({
+      color: '#ffe066',
+      emissive: new THREE.Color('#ffb833'),
+      emissiveIntensity: 0.25,
+      roughness: 0.4,
+    });
+
+    const fernLeafGeo = this._createArchedLeafBladeGeo(0.76, 0.115, 0.38, 0.12);
+    const innerLeafGeo = this._createArchedLeafBladeGeo(0.54, 0.09, 0.44, 0.04);
+    const grassBladeGeo = this._createArchedLeafBladeGeo(0.62, 0.038, 0.48, 0.05);
+
+    const retPos = { x: -9.5, z: 8.8 };
+    const cavePos = { x: 6.8, z: -7.8 };
+
+    for (let b = 0; b < 26; b++) {
+      const a = (b / 26) * Math.PI * 2 + 0.18;
+      const r = 4.2 + (b % 5) * 2.25;
+      const bx = Math.cos(a) * r + 1.4;
+      const bz = Math.sin(a) * r - 1.4;
       const by = this._computeTerrainHeight(bx, bz);
       if (by < 1.02) continue;
 
+      // Evita bloquear a soleira frontal dos portais ou o centro da fogueira
+      if (Math.hypot(bx - retPos.x, bz - retPos.z) < 2.1) continue;
+      if (Math.hypot(bx - cavePos.x, bz - cavePos.z) < 2.1) continue;
+      if (Math.hypot(bx - -1.2, bz - 1.8) < 1.8) continue;
+
       const tuft = new THREE.Group();
-      tuft.position.set(bx, by - 0.04, bz);
-      for (let leaf = 0; leaf < 7; leaf++) {
-        const la = (leaf / 7) * Math.PI * 2 + b;
-        const c = new THREE.CatmullRomCurve3([
-          new THREE.Vector3(0, 0, 0),
-          new THREE.Vector3(Math.cos(la) * 0.36, 0.46, Math.sin(la) * 0.36),
-          new THREE.Vector3(Math.cos(la) * 0.72, 0.16, Math.sin(la) * 0.72),
-        ]);
-        const lg = new THREE.TubeGeometry(c, 8, 0.095, 6, false);
-        lg.scale(1, 0.28, 1);
-        const lm = new THREE.Mesh(lg, bushMat);
+      tuft.position.set(bx, by - 0.03, bz);
+
+      // Camada externa de folhas arqueadas
+      for (let leaf = 0; leaf < 8; leaf++) {
+        const la = (leaf / 8) * Math.PI * 2 + b * 0.7;
+        const lm = new THREE.Mesh(fernLeafGeo, foliageMat);
+        lm.rotation.y = la;
+        lm.rotation.x = 0.08 + (leaf % 2) * 0.08;
+        lm.castShadow = true;
+        lm.receiveShadow = true;
+        tuft.add(lm);
+      }
+
+      // Camada interna mais ereta dando volume natural de arbusto
+      for (let leaf = 0; leaf < 5; leaf++) {
+        const la = (leaf / 5) * Math.PI * 2 + b * 1.1 + 0.3;
+        const lm = new THREE.Mesh(innerLeafGeo, foliageMat);
+        lm.rotation.y = la;
+        lm.rotation.x = -0.18;
         lm.castShadow = true;
         tuft.add(lm);
       }
 
-      // Flores tropicais orgânicas em parte dos arbustos
-      if (b % 3 === 0) {
-        const fMat = b % 6 === 0 ? coralFlowerMat : goldFlowerMat;
-        for (let fl = 0; fl < 2; fl++) {
+      // Flores de hibisco conectadas por caules verdes curvos saindo da base da planta!
+      if (b % 2 === 0) {
+        const fMat = b % 6 === 0 ? coralFlowerMat : b % 4 === 0 ? goldFlowerMat : pearlFlowerMat;
+        const flowerCount = b % 4 === 0 ? 3 : 2;
+        for (let fl = 0; fl < flowerCount; fl++) {
+          const fa = (fl / flowerCount) * Math.PI * 2 + b * 0.9;
+          const reach = 0.18 + fl * 0.08;
+          const topH = 0.42 + (fl % 2) * 0.10;
+          const tipVec = new THREE.Vector3(Math.cos(fa) * reach, topH, Math.sin(fa) * reach);
+
+          const stemCurve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(0, 0.02, 0),
+            new THREE.Vector3(tipVec.x * 0.55, topH * 0.58, tipVec.z * 0.55),
+            tipVec,
+          ]);
+          const stemMesh = new THREE.Mesh(new THREE.TubeGeometry(stemCurve, 7, 0.014, 6, false), stemMat);
+          stemMesh.castShadow = true;
+          tuft.add(stemMesh);
+
           const flower = new THREE.Group();
-          flower.position.set((fl - 0.5) * 0.38, 0.42 + fl * 0.08, (fl === 0 ? 0.2 : -0.18));
+          flower.position.copy(tipVec);
+          flower.rotation.y = -fa;
+          flower.rotation.x = 0.25;
+
+          // Cálice verde + 5 pétalas côncavas + pistilo dourado central
+          const calyx = new THREE.Mesh(new THREE.ConeGeometry(0.036, 0.055, 7), stemMat);
+          calyx.rotation.x = Math.PI;
+          calyx.position.y = -0.02;
+          flower.add(calyx);
+
           for (let p = 0; p < 5; p++) {
             const pa = (p / 5) * Math.PI * 2;
-            const petal = new THREE.Mesh(new THREE.SphereGeometry(0.075, 8, 6), fMat);
-            petal.scale.set(1.3, 0.35, 0.9);
-            petal.position.set(Math.cos(pa) * 0.08, 0, Math.sin(pa) * 0.08);
+            const petal = new THREE.Mesh(new THREE.SphereGeometry(0.068, 8, 6), fMat);
+            petal.scale.set(1.25, 0.28, 0.88);
+            petal.position.set(Math.cos(pa) * 0.068, 0.012, Math.sin(pa) * 0.068);
             petal.rotation.y = -pa;
+            petal.rotation.z = -0.26;
             flower.add(petal);
           }
+
+          const pistil = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.012, 0.075, 6), stamenMat);
+          pistil.position.y = 0.038;
+          flower.add(pistil);
+
+          const pollenTip = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 6), stamenMat);
+          pollenTip.position.y = 0.078;
+          flower.add(pollenTip);
+
           tuft.add(flower);
         }
       }
+
       this.root.add(tuft);
+      this.windTufts.push({ group: tuft, phase: b * 0.85, amp: 0.035 });
     }
 
-    // 2. Estrelas-do-mar, conchas espirais e seixos lisos espalhados pela areia úmida
-    const starMat = new THREE.MeshStandardMaterial({ color: '#ec775c', roughness: 0.62 });
-    const shellMat = new THREE.MeshStandardMaterial({ color: '#f8efe6', roughness: 0.42 });
-    const pebbleMat = new THREE.MeshStandardMaterial({ color: '#a59e93', roughness: 0.78 });
+    // 1b. Tufos delicados de capim costeiro balançando na brisa perto da transição areia/grama e das pedras
+    for (let g = 0; g < 22; g++) {
+      const ga = (g / 22) * Math.PI * 2 + 0.42;
+      const gr = 12.0 + (g % 4) * 1.45;
+      const gx = Math.cos(ga) * gr;
+      const gz = Math.sin(ga) * gr;
+      const gy = this._computeTerrainHeight(gx, gz);
+      if (gy < 0.48 || gy > 1.45) continue;
 
-    for (let i = 0; i < 28; i++) {
-      const a = (i / 28) * Math.PI * 2 + 0.22;
-      const r = 15.2 + (i % 4) * 1.35;
+      const grassGroup = new THREE.Group();
+      grassGroup.position.set(gx, gy - 0.03, gz);
+      const blades = 6 + (g % 3);
+      for (let k = 0; k < blades; k++) {
+        const ka = (k / blades) * Math.PI * 2 + g;
+        const blade = new THREE.Mesh(grassBladeGeo, foliageMat);
+        blade.rotation.y = ka;
+        blade.scale.setScalar(0.78 + (k % 3) * 0.18);
+        grassGroup.add(blade);
+      }
+      this.root.add(grassGroup);
+      this.windTufts.push({ group: grassGroup, phase: g * 1.15, amp: 0.065 });
+    }
+
+    // 2. Estrelas-do-mar, conchas caneladas (vieiras), seixos agrupados e troncos de madeira de deriva (driftwood)
+    const starMat = new THREE.MeshStandardMaterial({ color: '#ec775c', roughness: 0.62 });
+    const shellMat = new THREE.MeshStandardMaterial({ color: '#faf0e6', roughness: 0.38 });
+    const pebbleMat = new THREE.MeshStandardMaterial({ color: '#a59e93', roughness: 0.76 });
+    const driftwoodMat = new THREE.MeshStandardMaterial({
+      color: '#cbb99e',
+      map: this._woodTex,
+      roughness: 0.90,
+    });
+
+    // Geometria compartilhada de concha de vieira esculpida em leque
+    const scallopShape = new THREE.Shape();
+    scallopShape.moveTo(0, -0.11);
+    for (let k = 0; k <= 12; k++) {
+      const t = k / 12;
+      const ang = -Math.PI * 0.42 + t * Math.PI * 0.84;
+      const wave = 1.0 + (k % 2 === 0 ? 0.07 : -0.04);
+      scallopShape.lineTo(Math.sin(ang) * 0.16 * wave, Math.cos(ang) * 0.15 * wave - 0.04);
+    }
+    scallopShape.closePath();
+    const scallopGeo = new THREE.ExtrudeGeometry(scallopShape, {
+      depth: 0.018,
+      bevelEnabled: true,
+      bevelThickness: 0.012,
+      bevelSize: 0.01,
+      bevelSegments: 2,
+    });
+    scallopGeo.rotateX(-Math.PI / 2);
+
+    const starShape = new THREE.Shape();
+    for (let k = 0; k < 10; k++) {
+      const ang = (k / 10) * Math.PI * 2;
+      const rad = k % 2 === 0 ? 0.23 : 0.092;
+      const px = Math.cos(ang) * rad;
+      const py = Math.sin(ang) * rad;
+      if (k === 0) starShape.moveTo(px, py);
+      else starShape.lineTo(px, py);
+    }
+    starShape.closePath();
+    const starGeo = new THREE.ExtrudeGeometry(starShape, {
+      depth: 0.028,
+      bevelEnabled: true,
+      bevelThickness: 0.014,
+      bevelSize: 0.014,
+      bevelSegments: 3,
+    });
+    starGeo.rotateX(-Math.PI / 2);
+
+    for (let i = 0; i < 30; i++) {
+      const a = (i / 30) * Math.PI * 2 + 0.22;
+      const r = 15.0 + (i % 4) * 1.35;
       const sx = Math.cos(a) * r;
       const sz = Math.sin(a) * r;
       const sy = this._computeTerrainHeight(sx, sz);
       if (sy < 0.04 || sy > 1.25) continue;
 
       if (i % 3 === 0) {
-        const shape = new THREE.Shape();
-        for (let k = 0; k < 10; k++) {
-          const ang = (k / 10) * Math.PI * 2;
-          const rad = k % 2 === 0 ? 0.24 : 0.095;
-          const px = Math.cos(ang) * rad;
-          const py = Math.sin(ang) * rad;
-          if (k === 0) shape.moveTo(px, py);
-          else shape.lineTo(px, py);
-        }
-        shape.closePath();
-        const sg = new THREE.ExtrudeGeometry(shape, { depth: 0.03, bevelEnabled: true, bevelThickness: 0.015, bevelSize: 0.015, bevelSegments: 3 });
-        sg.rotateX(-Math.PI / 2);
-        const star = new THREE.Mesh(sg, starMat);
+        const star = new THREE.Mesh(starGeo, starMat);
         star.position.set(sx, sy + 0.02, sz);
         star.rotation.y = i;
         this.root.add(star);
       } else if (i % 3 === 1) {
-        const shell = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.25, 14), shellMat);
-        shell.position.set(sx, sy + 0.06, sz);
-        shell.rotation.set(Math.PI / 2.2, i * 1.2, 0.4);
+        const shell = new THREE.Mesh(scallopGeo, shellMat);
+        shell.position.set(sx, sy + 0.018, sz);
+        shell.rotation.y = i * 1.3;
+        shell.rotation.z = 0.06;
         this.root.add(shell);
       } else {
-        const peb = new THREE.Mesh(new THREE.SphereGeometry(0.12 + (i % 3) * 0.04, 10, 8), pebbleMat);
-        peb.scale.set(1.3, 0.48, 1.0);
-        peb.position.set(sx, sy + 0.02, sz);
-        peb.rotation.y = i;
-        this.root.add(peb);
+        // Trio natural de seixos lisos costeiros
+        for (let p = 0; p < 3; p++) {
+          const pr = p === 0 ? 0.13 : 0.075 + p * 0.015;
+          const peb = new THREE.Mesh(new THREE.SphereGeometry(pr, 10, 8), pebbleMat);
+          peb.scale.set(1.3, 0.46, 1.0);
+          peb.position.set(sx + (p - 1) * 0.16, sy + 0.018, sz + (p % 2) * 0.12);
+          peb.rotation.y = i + p;
+          this.root.add(peb);
+        }
       }
     }
+
+    // Troncos suaves de madeira trazida pelo mar (driftwood) descansando na beira da areia
+    [
+      { x: -13.2, z: 4.8, rot: 0.9 },
+      { x: 9.8, z: 12.6, rot: -0.45 },
+      { x: -4.8, z: -15.4, rot: 1.75 },
+    ].forEach((dw) => {
+      const dy = this._computeTerrainHeight(dw.x, dw.z);
+      if (dy < 0.08) return;
+      const dwCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-0.75, 0.05, 0.08),
+        new THREE.Vector3(0, 0.09, -0.05),
+        new THREE.Vector3(0.72, 0.04, 0.06),
+      ]);
+      const dwMesh = new THREE.Mesh(new THREE.TubeGeometry(dwCurve, 12, 0.085, 9, false), driftwoodMat);
+      dwMesh.position.set(dw.x, dy, dw.z);
+      dwMesh.rotation.y = dw.rot;
+      dwMesh.castShadow = true;
+      dwMesh.receiveShadow = true;
+      this.root.add(dwMesh);
+    });
   }
 
   _buildSeagulls() {
-    const birdMat = new THREE.MeshBasicMaterial({ color: '#ffffff', side: THREE.DoubleSide });
+    const bodyMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.55 });
+    const wingMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.5, side: THREE.DoubleSide });
+    const beakMat = new THREE.MeshStandardMaterial({ color: '#f2a93b', roughness: 0.45 });
+
+    const wingCurveL = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(-0.34, 0.06, -0.04),
+      new THREE.Vector3(-0.68, -0.03, -0.14),
+    ]);
+    const wingGeoL = new THREE.TubeGeometry(wingCurveL, 8, 0.055, 6, false);
+    wingGeoL.scale(1, 0.24, 1.8);
+
+    const wingCurveR = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0.34, 0.06, -0.04),
+      new THREE.Vector3(0.68, -0.03, -0.14),
+    ]);
+    const wingGeoR = new THREE.TubeGeometry(wingCurveR, 8, 0.055, 6, false);
+    wingGeoR.scale(1, 0.24, 1.8);
+
     for (let i = 0; i < 6; i++) {
       const bird = new THREE.Group();
-      const wingL = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.65, 6), birdMat);
-      wingL.rotation.z = Math.PI / 2;
-      wingL.position.x = -0.3;
-      const wingR = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.65, 6), birdMat);
-      wingR.rotation.z = -Math.PI / 2;
-      wingR.position.x = 0.3;
+
+      const body = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), bodyMat);
+      body.scale.set(0.75, 0.72, 2.1);
+      bird.add(body);
+
+      const beak = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.11, 6), beakMat);
+      beak.rotation.x = Math.PI / 2;
+      beak.position.z = 0.24;
+      bird.add(beak);
+
+      const wingL = new THREE.Group();
+      wingL.add(new THREE.Mesh(wingGeoL, wingMat));
+      const wingR = new THREE.Group();
+      wingR.add(new THREE.Mesh(wingGeoR, wingMat));
+
       bird.add(wingL, wingR);
       this.root.add(bird);
 
@@ -1750,10 +2145,16 @@ export class Map02_BeachIsland extends BaseMap {
     }
   }
 
-  configureEnvironment(scene, renderer, bloomPass) {
+  configureEnvironment(scene, renderer, bloomPass, camera = null) {
     scene.fog = new THREE.FogExp2('#e8f2fa', 0.0052);
     if (this.dayNight) {
-      this.dayNight.update(0, 0, scene, renderer, bloomPass);
+      this.dayNight.update(0, 0, scene, renderer, bloomPass, camera);
+    }
+  }
+
+  syncCamera(camera) {
+    if (this.dayNight) {
+      this.dayNight.syncToCamera(camera);
     }
   }
 
@@ -1846,10 +2247,10 @@ export class Map02_BeachIsland extends BaseMap {
     }
   }
 
-  update(dt, elapsedTime, _playerPhysics, scene, renderer, bloomPass) {
-    // 1. Ciclo Dia e Noite
+  update(dt, elapsedTime, _playerPhysics, scene, renderer, bloomPass, camera = null) {
+    // 1. Ciclo Dia e Noite (com paralaxe astronômica infinita acompanhando a câmera)
     if (this.dayNight) {
-      this.dayNight.update(dt, elapsedTime, scene, renderer, bloomPass);
+      this.dayNight.update(dt, elapsedTime, scene, renderer, bloomPass, camera);
       this.oceanUniforms.uSunDir.value.copy(this.dayNight.sunDirection);
       this.oceanUniforms.uMoonDir.value.copy(this.dayNight.moonDirection);
       this.oceanUniforms.uSunColor.value.copy(this.dayNight.sunColor);
@@ -2053,7 +2454,13 @@ export class Map02_BeachIsland extends BaseMap {
       l.orbMat.emissiveIntensity = 0.18 + lanternGlow * 1.35;
     }
 
-    // 6. Gaivotas diurnas e vaga-lumes noturnos circulares
+    // 6. Brisa suave na vegetação costeira, gaivotas diurnas e vaga-lumes noturnos circulares
+    for (let i = 0; i < this.windTufts.length; i++) {
+      const wt = this.windTufts[i];
+      wt.group.rotation.z = Math.sin(elapsedTime * 1.7 + wt.phase) * wt.amp;
+      wt.group.rotation.x = Math.cos(elapsedTime * 1.3 + wt.phase) * wt.amp * 0.65;
+    }
+
     for (let i = 0; i < this.seagulls.length; i++) {
       const b = this.seagulls[i];
       b.group.visible = nightFactor < 0.72;
@@ -2064,9 +2471,9 @@ export class Map02_BeachIsland extends BaseMap {
         Math.sin(ang) * b.orbitR
       );
       b.group.rotation.y = -ang;
-      const flap = Math.sin(elapsedTime * 5.5 + b.phase) * 0.42;
-      b.wingL.rotation.z = Math.PI / 2 + flap;
-      b.wingR.rotation.z = -Math.PI / 2 - flap;
+      const flap = Math.sin(elapsedTime * 5.2 + b.phase) * 0.38;
+      b.wingL.rotation.z = flap;
+      b.wingR.rotation.z = -flap;
     }
 
     if (this.fireflies && this.fireflyUniforms) {
@@ -2149,5 +2556,13 @@ export class Map02_BeachIsland extends BaseMap {
         s.mesh.material.opacity = 1 - s.age / s.duration;
       }
     }
+  }
+
+  dispose(scene) {
+    if (this.dayNight) {
+      this.dayNight.dispose();
+      this.dayNight = null;
+    }
+    super.dispose(scene);
   }
 }

@@ -1,12 +1,63 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clamp, lerp, smoothstep } from '../core/MathUtils.js';
 
 /**
+ * Diâmetro angular astronômico real da Lua vista da Terra (~0.52°:
+ * 1.737 km de raio lunar médio a 384.400 km de distância orbital).
+ */
+export const REAL_MOON_ANGULAR_DIAMETER_DEG = 0.52;
+
+/**
+ * Multiplicador visual do diâmetro aparente da Lua:
+ * - 1.0  = escala astronômica real 1:1 (0.52° — minúscula na tela).
+ * - 16.0 = Superlua cinematográfica grande, detalhada e imponente (~8.3° no céu).
+ */
+export const MOON_VISUAL_MULTIPLIER = 16.0;
+
+/**
+ * Distância orbital da Lua no domo celeste (dentro do skyDome de 380m e camera.far = 540m).
+ */
+export const MOON_ORBIT_DISTANCE = 335;
+
+/**
+ * Inclinação real da órbita lunar em relação à eclíptica (5.14° astronômicos,
+ * levemente realçada com a obliquidade tropical para paralaxe orbital visível)
+ * e razão real de distância Sol/Lua (~1 UA / 384.400 km ≈ 389).
+ */
+export const EARTH_OBLIQUITY_DEG = 23.44;
+export const MOON_ORBIT_INCLINATION_DEG = 5.14;
+export const SUN_TO_MOON_DISTANCE_RATIO = 389.0;
+
+/**
+ * Defasagem orbital sinódica base em relação à oposição exata (em graus):
+ * mantém a Lua visível durante a noite em fase gibosa/quase cheia (~90-96% iluminada),
+ * oscilando suavemente conforme a órbita Sol-Terra-Lua evolui e evitando eclipses artificiais.
+ */
+export const MOON_PHASE_ANGLE_DEG = 24;
+
+const DEFAULT_MOON_GLB_URL = '/assets/models/celestial/moon.glb';
+
+const TEXTURE_SLOTS = [
+  'map',
+  'normalMap',
+  'bumpMap',
+  'roughnessMap',
+  'metalnessMap',
+  'aoMap',
+  'emissiveMap',
+  'alphaMap',
+  'lightMap',
+];
+
+/**
  * Ciclo Dia e Noite Cinematográfico estilo Sky: Children of the Light.
- * - Domo celeste de 380m com:
+ * - Domo celeste de 380m acompanhando a câmera (paralaxe astronômica infinita real):
  *   - Gradientes poéticos de Amanhecer, Dia Tropical, Pôr do Sol Dourado-Coral e Noite Estrelada Profunda
  *   - Via Láctea / nebulosa suave em FBM cruzando o céu noturno + nuvens suaves iluminadas pelo sol/lua
- *   - Lua detalhada com textura suave de mares lunares e halo prateado atmosférico
+ *   - Lua 3D real em GLB com escala angular astronômica (0.52°), acoplamento de maré (tidal locking),
+ *     iluminação solar de fase gibosa com relevo de crateras no terminador, earthshine azul-escuro,
+ *     avermelhamento/dourado atmosférico perto do horizonte e corona sutil em Sprite
  *   - 1.400+ estrelas CIRCULARES cintilantes com variação de cor e brilho (zero quadrados!)
  *   - Estrelas cadentes cruzando o céu noturno periodicamente!
  */
@@ -15,13 +66,30 @@ export class DayNightCycle {
     this.timeOfDay = options.initialTime ?? 0.38;
     this.cycleDurationSeconds = options.cycleDurationSeconds ?? 180;
     this.paused = false;
+    this.moonModelUrl = options.moonModelUrl ?? DEFAULT_MOON_GLB_URL;
+    this._disposed = false;
+
+    this.moonRadius =
+      MOON_ORBIT_DISTANCE *
+      Math.tan(THREE.MathUtils.degToRad((REAL_MOON_ANGULAR_DIAMETER_DEG * MOON_VISUAL_MULTIPLIER) / 2));
 
     this.sunDirection = new THREE.Vector3(0.4, 0.7, -0.5).normalize();
     this.moonDirection = new THREE.Vector3(-0.4, -0.7, 0.5).normalize();
+    this.lunarSunDirection = new THREE.Vector3(0.4, 0.7, -0.5).normalize();
     this.sunColor = new THREE.Color('#fff4d8');
     this.fogColor = new THREE.Color('#e8f2fa');
     this.nightFactor = 0;
     this.sunsetFactor = 0;
+
+    this._cameraWorldPos = new THREE.Vector3(0, 0, 0);
+    this._tmpOrbitTangent = new THREE.Vector3();
+    this._tmpEclipticNormal = new THREE.Vector3();
+    this._tmpHorizonTint = new THREE.Color('#ffdca6');
+    this._tmpZenithTint = new THREE.Color('#f7faff');
+    this._tmpSolarDirectColor = new THREE.Color('#fffcf4');
+    this._tmpHaloWarm = new THREE.Color('#ffe0ad');
+    this._tmpHaloCool = new THREE.Color('#cfe2ff');
+    this._tmpMoonSkyCol = new THREE.Color();
 
     this._skyUniforms = {
       uZenithColor: { value: new THREE.Color('#4389d6') },
@@ -30,6 +98,7 @@ export class DayNightCycle {
       uSunDir: { value: this.sunDirection.clone() },
       uMoonDir: { value: this.moonDirection.clone() },
       uSunGlowColor: { value: new THREE.Color('#ffe29c') },
+      uMoonGlowColor: { value: new THREE.Color('#9ec0ff') },
       uCloudColor: { value: new THREE.Color('#ffffff') },
       uNightFactor: { value: 0 },
       uSunsetFactor: { value: 0 },
@@ -42,14 +111,39 @@ export class DayNightCycle {
       uPixelRatio: { value: typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1 },
     };
 
+    this._lunarUniforms = {
+      uLunarSunDirWorld: { value: this.lunarSunDirection.clone() },
+      uLunarTint: { value: new THREE.Color('#f5f8ff') },
+      uLunarEarthshine: { value: new THREE.Color('#081326') },
+      uLunarSkyVeil: { value: new THREE.Color('#050c1d') },
+      uLunarSunIntensity: { value: 1.08 },
+      uLunarVisibility: { value: 1.0 },
+    };
+
     this.group = new THREE.Group();
     parentGroup.add(this.group);
+
+    // Subgrupo celeste que acompanha camera.position a cada frame (paralaxe infinita real),
+    // mantendo as luzes direcional/hemisférica ancoradas à ilha em this.group.
+    this.skyGroup = new THREE.Group();
+    this.group.add(this.skyGroup);
+
+    this.moonGroup = null;
+    this.moonBodyGroup = null;
+    this.moonFallbackMesh = null;
+    this.moonGlbScene = null;
+    this.moonMesh = null;
+    this.moonHaloSprite = null;
+    this.moonUsingGLB = false;
+    this._fallbackMoonTex = null;
+    this._moonHaloTex = null;
 
     this._buildSkyDome();
     this._buildCircularTwinklingStars();
     this._buildCelestialDiscs();
     this._buildShootingStars();
     this._buildLights();
+    this._loadRealMoonModel();
   }
 
   _buildSkyDome() {
@@ -75,6 +169,7 @@ export class DayNightCycle {
         uniform vec3 uSunDir;
         uniform vec3 uMoonDir;
         uniform vec3 uSunGlowColor;
+        uniform vec3 uMoonGlowColor;
         uniform vec3 uCloudColor;
         uniform float uNightFactor;
         uniform float uSunsetFactor;
@@ -122,10 +217,11 @@ export class DayNightCycle {
           float sunAbove = smoothstep(-0.15, 0.15, uSunDir.y);
           col += uSunGlowColor * sunHalo * sunAbove;
 
-          // Brilho atmosférico prateado-celeste amplo ao redor da Lua à noite
+          // Difusão atmosférica prateada ao redor da Superlua banhando o céu noturno
           float moonDot = max(dot(dir, normalize(uMoonDir)), 0.0);
-          float moonGlow = pow(moonDot, 10.0) * 0.26 + pow(moonDot, 64.0) * 0.45 + pow(moonDot, 360.0) * 0.8;
-          col += vec3(0.62, 0.78, 1.0) * moonGlow * uNightFactor;
+          float moonAbove = smoothstep(-0.12, 0.16, uMoonDir.y);
+          float moonGlow = pow(moonDot, 6.0) * 0.15 + pow(moonDot, 24.0) * 0.22 + pow(moonDot, 90.0) * 0.18;
+          col += uMoonGlowColor * moonGlow * uNightFactor * moonAbove;
 
           // Via Láctea & Nebulosa etérea cruzando a abóbada noturna!
           if (uNightFactor > 0.02 && h > 0.02) {
@@ -167,7 +263,7 @@ export class DayNightCycle {
             // Borda iluminada pelo sol no pôr do sol ou prateada pela lua à noite
             vec3 cloudTint = uCloudColor;
             cloudTint += uSunGlowColor * pow(sunDot, 4.0) * uSunsetFactor * 0.55;
-            cloudTint += vec3(0.45, 0.62, 0.88) * pow(moonDot, 6.0) * uNightFactor * 0.45;
+            cloudTint += uMoonGlowColor * pow(moonDot, 6.0) * uNightFactor * 0.42;
 
             float cloudOpacity = mix(0.48, 0.22, uNightFactor);
             col = mix(col, cloudTint, cloudMask * cloudOpacity);
@@ -178,7 +274,8 @@ export class DayNightCycle {
       `,
     });
     this.skyDome = new THREE.Mesh(geo, mat);
-    this.group.add(this.skyDome);
+    this.skyDome.renderOrder = -10;
+    this.skyGroup.add(this.skyDome);
   }
 
   /**
@@ -298,7 +395,124 @@ export class DayNightCycle {
 
     this.starMat = mat;
     this.stars = new THREE.Points(geo, mat);
-    this.group.add(this.stars);
+    this.stars.renderOrder = 0;
+    this.skyGroup.add(this.stars);
+  }
+
+  /**
+   * Injeta modelo físico de reflexão de regolito lunar (Lommel-Seeliger + sombras nítidas de crateras
+   * no terminador + earthshine azul-escuro sutil + véu atmosférico), isolando a Lua da luz ambiente
+   * e das luzes pontuais da ilha.
+   */
+  _applyLunarMaterialShader(mat) {
+    mat.fog = false;
+    mat.roughness = Math.max(mat.roughness ?? 1.0, 0.92);
+    mat.metalness = 0.0;
+    mat.customProgramCacheKey = () => 'portais-lunar-regolith-v1';
+
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uLunarSunDirWorld = this._lunarUniforms.uLunarSunDirWorld;
+      shader.uniforms.uLunarTint = this._lunarUniforms.uLunarTint;
+      shader.uniforms.uLunarEarthshine = this._lunarUniforms.uLunarEarthshine;
+      shader.uniforms.uLunarSkyVeil = this._lunarUniforms.uLunarSkyVeil;
+      shader.uniforms.uLunarSunIntensity = this._lunarUniforms.uLunarSunIntensity;
+      shader.uniforms.uLunarVisibility = this._lunarUniforms.uLunarVisibility;
+
+      shader.vertexShader = shader.vertexShader.replace(
+        'void main() {',
+        /* glsl */ `
+        uniform vec3 uLunarSunDirWorld;
+        varying vec3 vLunarSunDirView;
+        void main() {
+          vLunarSunDirView = normalize((viewMatrix * vec4(uLunarSunDirWorld, 0.0)).xyz);
+        `
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        'void main() {',
+        /* glsl */ `
+        varying vec3 vLunarSunDirView;
+        uniform vec3 uLunarTint;
+        uniform vec3 uLunarEarthshine;
+        uniform vec3 uLunarSkyVeil;
+        uniform float uLunarSunIntensity;
+        uniform float uLunarVisibility;
+        void main() {
+        `
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        /#include <lights_fragment_begin>[\s\S]*?#include <lights_fragment_end>/,
+        /* glsl */ `
+        {
+          vec3 lunarL = normalize(vLunarSunDirView);
+          vec3 lunarV = normalize(vViewPosition);
+
+          // Albedo de regolito calibrado para a textura 8K: mares lunares com tom natural e crateras nítidas
+          vec3 regolithAlbedo = mix(vec3(0.26, 0.28, 0.32), vec3(0.98, 0.99, 1.0), smoothstep(0.06, 0.64, diffuseColor.rgb));
+
+          // Iluminação esférica solar contínua (Lambert + espalhamento Lommel-Seeliger do regolito poroso)
+          // usando a direção 3D REAL do Sol na cena — transição suave no terminador, sem anel escuro na borda!
+          float geoDotL = dot(nonPerturbedNormal, lunarL);
+          float pertDotL = dot(normal, lunarL);
+
+          float mu0 = max(pertDotL, 0.0);
+          float geoMu0 = max(geoDotL, 0.0);
+          float mu = max(dot(nonPerturbedNormal, lunarV), 0.08);
+
+          // Penumbra solar física suave ao cruzar o terminador (sem degrau brusco)
+          float solarPenumbra = smoothstep(-0.06, 0.14, geoDotL);
+          float lommelSeeliger = mu0 / (mu0 + mu * 0.62 + 1e-4);
+
+          // Combina volume esférico natural (Lambert) com retroespalhamento lunar e relevo sutil de crateras
+          float craterRelief = mix(geoMu0, mu0, 0.65);
+          float lunarIrradiance = mix(pow(craterRelief, 0.86), lommelSeeliger * 1.08, 0.46) * solarPenumbra;
+
+          // Brilho atmosférico suave restrito APENAS ao limbo realmente iluminado pelo Sol (zero borda falsa no escuro)
+          float sunlitLimb = pow(1.0 - clamp(dot(nonPerturbedNormal, lunarV), 0.0, 1.0), 2.4) * pow(geoMu0, 1.35) * 0.16;
+          vec3 sunlitMoon = (regolithAlbedo * lunarIrradiance + sunlitLimb) * uLunarTint * uLunarSunIntensity;
+
+          // Earthshine (luz cinérea refletida pela Terra) suave no lado não alcançado pelo Sol
+          float nightSideMask = 1.0 - smoothstep(-0.08, 0.22, geoDotL);
+          vec3 earthshine = uLunarEarthshine * (0.48 + 0.52 * regolithAlbedo) * nightSideMask;
+
+          // Fusão atmosférica contínua com o céu estrelado/crepúsculo (sem contorno escuro artificial)
+          reflectedLight.directDiffuse = (sunlitMoon + earthshine) * uLunarVisibility + uLunarSkyVeil;
+          reflectedLight.indirectDiffuse = vec3(0.0);
+          reflectedLight.directSpecular = vec3(0.0);
+          reflectedLight.indirectSpecular = vec3(0.0);
+          totalEmissiveRadiance = vec3(0.0);
+        }
+        `
+      );
+    };
+
+    mat.needsUpdate = true;
+    return mat;
+  }
+
+  _createMoonHaloTexture() {
+    if (typeof document === 'undefined') return null;
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    const half = size * 0.5;
+
+    const grad = ctx.createRadialGradient(half, half, half * 0.18, half, half, half);
+    grad.addColorStop(0.0, 'rgba(255, 255, 255, 0.95)');
+    grad.addColorStop(0.24, 'rgba(235, 245, 255, 0.58)');
+    grad.addColorStop(0.48, 'rgba(198, 224, 255, 0.22)');
+    grad.addColorStop(0.75, 'rgba(165, 202, 255, 0.06)');
+    grad.addColorStop(1.0, 'rgba(165, 202, 255, 0.0)');
+
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
   }
 
   _buildCelestialDiscs() {
@@ -312,50 +526,254 @@ export class DayNightCycle {
         fog: false,
       })
     );
-    this.group.add(this.sunMesh);
+    this.skyGroup.add(this.sunMesh);
 
-    // Lua detalhada com textura procedural suave de mares lunares (zero bola branca chapada!)
-    let moonTex = null;
+    // Grupo orbital da Lua (distância real de paralaxe infinita + acoplamento de maré)
+    this.moonGroup = new THREE.Group();
+    this.skyGroup.add(this.moonGroup);
+
+    // Corona / halo atmosférico sutil atrás da Lua
+    this._moonHaloTex = this._createMoonHaloTexture();
+    const haloMat = new THREE.SpriteMaterial({
+      map: this._moonHaloTex,
+      color: '#cfe2ff',
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+    });
+    this.moonHaloSprite = new THREE.Sprite(haloMat);
+    // Posicionado logo atrás do hemisfério visível da Lua (343.5m < estrelas a 345m < skyDome a 380m)
+    this.moonHaloSprite.position.set(0, 0, -this.moonRadius * 0.35);
+    const haloDiameter = this.moonRadius * 4.8;
+    this.moonHaloSprite.scale.set(haloDiameter, haloDiameter, 1);
+    this.moonHaloSprite.renderOrder = 1;
+    this.moonGroup.add(this.moonHaloSprite);
+
+    // Pivô escalado pelo raio angular astronômico exato (acomoda fallback unitário ou GLB normalizado a raio 1.0)
+    this.moonBodyGroup = new THREE.Group();
+    this.moonBodyGroup.scale.setScalar(this.moonRadius);
+    this.moonGroup.add(this.moonBodyGroup);
+
+    // Textura procedural para a esfera fallback instantânea (enquanto o GLB carrega ou em Node headless)
     if (typeof document !== 'undefined') {
       const c = document.createElement('canvas');
       c.width = 256;
       c.height = 256;
       const ctx = c.getContext('2d');
-      const g = ctx.createRadialGradient(112, 108, 12, 128, 128, 128);
-      g.addColorStop(0, '#ffffff');
-      g.addColorStop(0.65, '#e8f0ff');
-      g.addColorStop(1, '#c3d5f2');
-      ctx.fillStyle = g;
+      ctx.fillStyle = '#d9dee6';
       ctx.fillRect(0, 0, 256, 256);
 
-      // Mares lunares suaves e delicados
       const maria = [
-        [95, 90, 38], [148, 102, 32], [116, 148, 28], [164, 144, 22], [78, 132, 20],
+        [95, 90, 38],
+        [148, 102, 32],
+        [116, 148, 28],
+        [164, 144, 22],
+        [78, 132, 20],
       ];
       maria.forEach(([mx, my, mr]) => {
         const mg = ctx.createRadialGradient(mx, my, 2, mx, my, mr);
-        mg.addColorStop(0, 'rgba(138, 158, 192, 0.34)');
-        mg.addColorStop(1, 'rgba(138, 158, 192, 0.0)');
+        mg.addColorStop(0, 'rgba(112, 122, 138, 0.52)');
+        mg.addColorStop(1, 'rgba(112, 122, 138, 0.0)');
         ctx.fillStyle = mg;
         ctx.beginPath();
         ctx.arc(mx, my, mr, 0, Math.PI * 2);
         ctx.fill();
       });
-      moonTex = new THREE.CanvasTexture(c);
-      moonTex.colorSpace = THREE.SRGBColorSpace;
+      this._fallbackMoonTex = new THREE.CanvasTexture(c);
+      this._fallbackMoonTex.colorSpace = THREE.SRGBColorSpace;
     }
 
-    this.moonMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(10.5, 28, 20),
-      new THREE.MeshBasicMaterial({
-        map: moonTex,
-        color: '#f2f7ff',
-        transparent: true,
-        opacity: 0.96,
+    const fallbackMat = this._applyLunarMaterialShader(
+      new THREE.MeshStandardMaterial({
+        map: this._fallbackMoonTex,
+        bumpMap: this._fallbackMoonTex,
+        bumpScale: 0.9,
+        color: '#ffffff',
+        roughness: 0.95,
+        metalness: 0.0,
         fog: false,
       })
     );
-    this.group.add(this.moonMesh);
+
+    this.moonFallbackMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 24), fallbackMat);
+    this.moonFallbackMesh.castShadow = false;
+    this.moonFallbackMesh.receiveShadow = false;
+    this.moonBodyGroup.add(this.moonFallbackMesh);
+    this.moonMesh = this.moonFallbackMesh;
+  }
+
+  /**
+   * Carrega `/assets/models/celestial/moon.glb` de forma assíncrona apenas no navegador,
+   * preservando a esfera fallback em Node headless (`npm run verify`) ou durante o download.
+   */
+  _loadRealMoonModel() {
+    if (typeof window === 'undefined' || !this.moonModelUrl) return;
+
+    const loader = new GLTFLoader();
+
+    // Suporte transparente a GLBs exportados com a extensão KHR_materials_pbrSpecularGlossiness
+    // (ex.: modelos astronômicos do Sketchfab/NASA), convertendo diffuseTexture -> MeshStandardMaterial.map.
+    loader.register((parser) => ({
+      name: 'KHR_materials_pbrSpecularGlossiness',
+      getMaterialType(materialIndex) {
+        const materialDef = parser.json.materials?.[materialIndex];
+        if (!materialDef?.extensions?.KHR_materials_pbrSpecularGlossiness) return null;
+        return THREE.MeshStandardMaterial;
+      },
+      extendMaterialParams(materialIndex, materialParams) {
+        const materialDef = parser.json.materials?.[materialIndex];
+        const ext = materialDef?.extensions?.KHR_materials_pbrSpecularGlossiness;
+        if (!ext) return Promise.resolve();
+
+        const pending = [];
+        materialParams.color = new THREE.Color(1, 1, 1);
+        materialParams.opacity = 1.0;
+
+        if (Array.isArray(ext.diffuseFactor)) {
+          materialParams.color.setRGB(
+            ext.diffuseFactor[0],
+            ext.diffuseFactor[1],
+            ext.diffuseFactor[2],
+            THREE.LinearSRGBColorSpace
+          );
+          if (ext.diffuseFactor[3] !== undefined) {
+            materialParams.opacity = ext.diffuseFactor[3];
+          }
+        }
+
+        materialParams.metalness = 0.0;
+        materialParams.roughness =
+          ext.glossinessFactor !== undefined ? clamp(1.0 - ext.glossinessFactor, 0.92, 1.0) : 0.96;
+
+        if (ext.diffuseTexture !== undefined) {
+          pending.push(parser.assignTexture(materialParams, 'map', ext.diffuseTexture, THREE.SRGBColorSpace));
+        }
+
+        return Promise.all(pending);
+      },
+    }));
+
+    loader
+      .loadAsync(this.moonModelUrl)
+      .then((gltf) => {
+        if (this._disposed || !gltf?.scene) {
+          if (gltf?.scene) this._disposeObjectTree(gltf.scene);
+          return;
+        }
+
+        const model = gltf.scene;
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, 0, 0);
+        model.scale.set(1, 1, 1);
+        model.updateMatrixWorld(true);
+
+        // 1. Calcula Box3 e BoundingSphere exata dos vértices para centralizar em (0, 0, 0) e normalizar raio = 1.0
+        const box = new THREE.Box3().setFromObject(model);
+        const center = new THREE.Vector3();
+        const size = new THREE.Vector3();
+        box.getCenter(center);
+        box.getSize(size);
+
+        let maxSqRadius = 0;
+        const vtx = new THREE.Vector3();
+        model.traverse((child) => {
+          if (child.isMesh && child.geometry?.attributes?.position) {
+            const posAttr = child.geometry.attributes.position;
+            for (let i = 0; i < posAttr.count; i++) {
+              vtx.fromBufferAttribute(posAttr, i).applyMatrix4(child.matrixWorld);
+              const sq = vtx.distanceToSquared(center);
+              if (sq > maxSqRadius) maxSqRadius = sq;
+            }
+          }
+        });
+
+        let rawRadius = Math.sqrt(maxSqRadius);
+        if (!(rawRadius > 1e-5)) {
+          const sphere = new THREE.Sphere();
+          box.getBoundingSphere(sphere);
+          rawRadius = Math.max(size.x, size.y, size.z) * 0.5 || sphere.radius || 1.0;
+        }
+
+        const normScale = 1.0 / rawRadius;
+        model.scale.setScalar(normScale);
+        model.position.set(-center.x * normScale, -center.y * normScale, -center.z * normScale);
+
+        // 2. Configura meshes e materiais de regolito lunar fosco realista
+        const adaptMaterial = (origMat) => {
+          if (!origMat) {
+            return this._applyLunarMaterialShader(
+              new THREE.MeshStandardMaterial({
+                color: '#e6ebf2',
+                roughness: 0.95,
+                metalness: 0.0,
+                fog: false,
+              })
+            );
+          }
+
+          let stdMat = origMat;
+          if (!origMat.isMeshStandardMaterial) {
+            stdMat = new THREE.MeshStandardMaterial({
+              color: origMat.color ? origMat.color.clone() : new THREE.Color('#ffffff'),
+              map: origMat.map || null,
+              normalMap: origMat.normalMap || null,
+              bumpMap: origMat.bumpMap || null,
+              roughnessMap: origMat.roughnessMap || null,
+              roughness: 0.95,
+              metalness: 0.0,
+              fog: false,
+            });
+            origMat.dispose();
+          }
+
+          // Se o GLB possui apenas mapa difuso sem normalMap/bumpMap dedicado, reutiliza o próprio
+          // mapa lunar (zero VRAM extra!) como relevo equilibrado de crateras ao longo do terminador.
+          if (!stdMat.normalMap && !stdMat.bumpMap && stdMat.map) {
+            stdMat.bumpMap = stdMat.map;
+            stdMat.bumpScale = 0.85;
+          }
+
+          if (stdMat.map) {
+            stdMat.map.colorSpace = THREE.SRGBColorSpace;
+            stdMat.map.anisotropy = Math.max(stdMat.map.anisotropy || 1, 4);
+          }
+
+          stdMat.transparent = false;
+          stdMat.depthWrite = true;
+          stdMat.fog = false;
+          stdMat.roughness = Math.max(stdMat.roughness ?? 1.0, 0.92);
+          stdMat.metalness = 0.0;
+
+          return this._applyLunarMaterialShader(stdMat);
+        };
+
+        model.traverse((child) => {
+          if (!child.isMesh) return;
+          child.castShadow = false;
+          child.receiveShadow = false;
+          if (Array.isArray(child.material)) {
+            child.material = child.material.map((m) => adaptMaterial(m));
+          } else {
+            child.material = adaptMaterial(child.material);
+          }
+        });
+
+        this.moonGlbScene = model;
+        this.moonBodyGroup.add(model);
+        this.moonUsingGLB = true;
+
+        // 3. Oculta e remove a esfera fallback assim que o modelo 3D real está montado
+        if (this.moonFallbackMesh) {
+          this.moonFallbackMesh.visible = false;
+          this.moonBodyGroup.remove(this.moonFallbackMesh);
+        }
+        this.moonMesh = model;
+      })
+      .catch((err) => {
+        console.warn('[DayNightCycle] Mantendo esfera lunar fallback (falha ao carregar moon.glb):', err);
+      });
   }
 
   /**
@@ -384,7 +802,7 @@ export class DayNightCycle {
     });
     this.shootingStar.mesh = new THREE.Mesh(geo, mat);
     this.shootingStar.mesh.visible = false;
-    this.group.add(this.shootingStar.mesh);
+    this.skyGroup.add(this.shootingStar.mesh);
   }
 
   _buildLights() {
@@ -426,19 +844,89 @@ export class DayNightCycle {
     return 'Noite';
   }
 
-  update(dt, elapsedTime, scene, renderer, bloomPass) {
+  /**
+   * Sincroniza o domo celeste e o acoplamento de maré da Lua com a posição exata da câmera,
+   * garantindo paralaxe astronômica infinita (distância constante = MOON_ORBIT_DISTANCE).
+   */
+  syncToCamera(cameraOrPos) {
+    if (cameraOrPos) {
+      if (cameraOrPos.isVector3) {
+        this._cameraWorldPos.copy(cameraOrPos);
+      } else if (cameraOrPos.position?.isVector3) {
+        this._cameraWorldPos.copy(cameraOrPos.position);
+      }
+    }
+
+    this.skyGroup.position.copy(this._cameraWorldPos);
+
+    if (this.moonGroup) {
+      this.moonGroup.position.copy(this.moonDirection).multiplyScalar(MOON_ORBIT_DISTANCE);
+      // Acoplamento de maré (tidal locking): a mesma face lunar sempre voltada para o observador
+      this.moonGroup.lookAt(this._cameraWorldPos);
+    }
+  }
+
+  update(dt, elapsedTime, scene, renderer, bloomPass, camera = null) {
     if (!this.paused) {
       this.timeOfDay = (this.timeOfDay + dt / this.cycleDurationSeconds) % 1;
     }
 
-    const sunAngle = (this.timeOfDay - 0.25) * Math.PI * 2;
-    const tilt = 0.34;
-    this.sunDirection.set(
-      Math.cos(sunAngle),
-      Math.sin(sunAngle),
-      -Math.sin(tilt) * Math.cos(sunAngle) - 0.32
-    ).normalize();
-    this.moonDirection.copy(this.sunDirection).negate();
+    // =========================================================================
+    // Mecânica Orbital Sol - Terra - Lua:
+    // 1. Rotação diurna da Terra (earthSpinAngle) + inclinação axial da eclíptica
+    // 2. Movimento orbital da Lua em plano inclinado (5.14° astronômicos + precessão nodal)
+    // 3. Vetor de iluminação lunar vindo FISICAMENTE da posição 3D real do Sol (P_sun - P_moon)
+    // =========================================================================
+    const earthSpinAngle = (this.timeOfDay - 0.25) * Math.PI * 2;
+    const seasonalAnomaly = elapsedTime * 0.0014;
+    const eclipticTilt = THREE.MathUtils.degToRad(EARTH_OBLIQUITY_DEG) * 0.82 + Math.sin(seasonalAnomaly) * 0.04;
+
+    // Posição unitária do Sol na esfera celeste vista da ilha em rotação
+    this.sunDirection
+      .set(
+        Math.cos(earthSpinAngle),
+        Math.sin(earthSpinAngle),
+        -Math.sin(eclipticTilt) * Math.cos(earthSpinAngle) - 0.30
+      )
+      .normalize();
+
+    // Base ortonormal do plano da eclíptica (tangente orbital + polo norte da eclíptica)
+    this._tmpOrbitTangent
+      .set(-Math.sin(earthSpinAngle), Math.cos(earthSpinAngle), Math.sin(eclipticTilt) * Math.sin(earthSpinAngle))
+      .addScaledVector(this.sunDirection, -0)
+      .normalize();
+    this._tmpOrbitTangent
+      .addScaledVector(this.sunDirection, -this._tmpOrbitTangent.dot(this.sunDirection))
+      .normalize();
+    this._tmpEclipticNormal.crossVectors(this.sunDirection, this._tmpOrbitTangent).normalize();
+
+    // Elongação sinódica + inclinação orbital lunar (5.14° reais + oscilação nodal lenta):
+    // a Lua não fica travada a 180° exatos do Sol, permitindo ver a luz do Sol batendo lateralmente
+    // na esfera lunar conforme Sol e Lua giram ao redor da Terra!
+    const nodalAngle = elapsedTime * 0.008 + 0.65;
+    const basePhaseRad = THREE.MathUtils.degToRad(MOON_PHASE_ANGLE_DEG);
+    const orbitalLonOffset = THREE.MathUtils.degToRad(8.5) + Math.sin(nodalAngle) * THREE.MathUtils.degToRad(3.5);
+    const orbitalLatOffset =
+      Math.sqrt(Math.max(0.001, basePhaseRad * basePhaseRad - orbitalLonOffset * orbitalLonOffset)) +
+      Math.cos(nodalAngle * 0.7) * THREE.MathUtils.degToRad(MOON_ORBIT_INCLINATION_DEG * 0.35);
+
+    // Posição orbital 3D da Lua na abóbada celeste (oposição deslocada ao longo do plano orbital inclinado)
+    this.moonDirection
+      .copy(this.sunDirection)
+      .negate()
+      .multiplyScalar(Math.cos(orbitalLonOffset) * Math.cos(orbitalLatOffset))
+      .addScaledVector(this._tmpOrbitTangent, Math.sin(orbitalLonOffset) * Math.cos(orbitalLatOffset))
+      .addScaledVector(this._tmpEclipticNormal, Math.sin(orbitalLatOffset))
+      .normalize();
+
+    // Vetor 3D REAL da luz solar atingindo a Lua: normalize(Posição_Sol - Posição_Lua)
+    // Como o Sol está 389x mais distante que a Lua, os raios vêm diretamente do Sol da nossa cena!
+    const heliocentricSunDist = MOON_ORBIT_DISTANCE * SUN_TO_MOON_DISTANCE_RATIO;
+    this.lunarSunDirection
+      .copy(this.sunDirection)
+      .multiplyScalar(heliocentricSunDist)
+      .addScaledVector(this.moonDirection, -MOON_ORBIT_DISTANCE)
+      .normalize();
 
     const sunElevation = this.sunDirection.y;
     const dayFactor = smoothstep(-0.08, 0.24, sunElevation);
@@ -465,6 +953,27 @@ export class DayNightCycle {
     const cloudCol = new THREE.Color('#273a62')
       .lerp(new THREE.Color('#ffffff'), dayFactor)
       .lerp(new THREE.Color('#ffbe8f'), this.sunsetFactor * 0.8);
+
+    // Espalhamento atmosférico lunar + temperatura real da luz do Sol (quente no pôr do sol / horizonte)
+    const moonElev = this.moonDirection.y;
+    const horizonWarmth = 1 - smoothstep(0.02, 0.36, Math.max(0, moonElev));
+    this._tmpSolarDirectColor
+      .copy(this._tmpZenithTint)
+      .lerp(new THREE.Color('#ffe8c2'), this.sunsetFactor * 0.45);
+    this._lunarUniforms.uLunarTint.value
+      .copy(this._tmpSolarDirectColor)
+      .lerp(this._tmpHorizonTint, horizonWarmth * 0.8);
+
+    // Cor do céu exatamente na elevação atual da Lua para fundir o lado escuro sem recorte preto duro
+    const moonH = clamp(moonElev, 0, 1);
+    this._tmpMoonSkyCol
+      .copy(horizon)
+      .lerp(mid, smoothstep(0.0, 0.25, moonH))
+      .lerp(zenith, smoothstep(0.18, 0.86, moonH));
+
+    this._skyUniforms.uMoonGlowColor.value
+      .copy(this._tmpHaloCool)
+      .lerp(this._tmpHaloWarm, horizonWarmth * 0.72);
 
     this._skyUniforms.uZenithColor.value.copy(zenith);
     this._skyUniforms.uMidColor.value.copy(mid);
@@ -498,7 +1007,11 @@ export class DayNightCycle {
           ss.dir.set(-Math.sin(az) * 0.85, -0.35 - Math.random() * 0.2, Math.cos(az) * 0.85).normalize();
           ss.mesh.visible = true;
           ss.mesh.position.copy(ss.start);
-          ss.mesh.lookAt(ss.start.clone().add(ss.dir));
+          ss.mesh.lookAt(
+            ss.start.x + ss.dir.x + this._cameraWorldPos.x,
+            ss.start.y + ss.dir.y + this._cameraWorldPos.y,
+            ss.start.z + ss.dir.z + this._cameraWorldPos.z
+          );
         }
       } else {
         ss.age += dt;
@@ -516,15 +1029,44 @@ export class DayNightCycle {
       ss.mesh.visible = false;
     }
 
-    // Discos do Sol e da Lua
+    // Sincroniza skyGroup e acoplamento de maré da Lua com a câmera
+    this.syncToCamera(camera);
+
+    // Disco do Sol
     this.sunMesh.position.copy(this.sunDirection).multiplyScalar(325);
     this.sunMesh.visible = sunElevation > -0.18;
     this.sunMesh.material.color.copy(sunGlow);
 
-    this.moonMesh.position.copy(this.moonDirection).multiplyScalar(325);
-    this.moonMesh.visible = this.moonDirection.y > -0.18;
+    // Lua 3D + libração astronômica sutil + earthshine + halo atmosférico
+    const moonAboveHorizon = smoothstep(-0.12, 0.04, moonElev);
+    this.moonGroup.visible = moonElev > -0.14;
 
-    // Luz direcional Sol / Lua
+    if (this.moonBodyGroup) {
+      // Libração óptica/física sutil acoplada à anomalia orbital lunar
+      const librationLon = Math.sin(nodalAngle * 1.3) * 0.052;
+      const librationLat = Math.cos(nodalAngle * 0.95) * 0.032;
+      this.moonBodyGroup.rotation.set(librationLat, -Math.PI * 0.5 + librationLon, 0);
+    }
+
+    this._lunarUniforms.uLunarSunDirWorld.value.copy(this.lunarSunDirection);
+    this._lunarUniforms.uLunarSunIntensity.value =
+      lerp(0.95, 1.34, this.nightFactor) * lerp(0.90, 1.0, 1 - horizonWarmth);
+    this._lunarUniforms.uLunarVisibility.value =
+      moonAboveHorizon * lerp(0.45, 1.0, smoothstep(0.02, 0.46, this.nightFactor));
+    this._lunarUniforms.uLunarEarthshine.value.setRGB(0.016, 0.030, 0.062).multiplyScalar(this.nightFactor);
+    this._lunarUniforms.uLunarSkyVeil.value.copy(this._tmpMoonSkyCol);
+
+    if (this.moonHaloSprite) {
+      const haloElevFactor = smoothstep(-0.04, 0.24, moonElev);
+      const haloNight = smoothstep(0.08, 0.78, this.nightFactor);
+      this.moonHaloSprite.material.opacity = 0.52 * haloNight * haloElevFactor;
+      this.moonHaloSprite.material.color
+        .copy(this._tmpHaloCool)
+        .lerp(this._tmpHaloWarm, horizonWarmth * 0.8);
+      this.moonHaloSprite.visible = this.moonHaloSprite.material.opacity > 0.004;
+    }
+
+    // Luz direcional Sol / Lua para a ilha
     if (sunElevation >= -0.02) {
       this.dirLight.position.copy(this.sunDirection).multiplyScalar(42);
       this.sunColor.set('#fff3d4').lerp(new THREE.Color('#ff9457'), this.sunsetFactor * 0.85);
@@ -532,7 +1074,7 @@ export class DayNightCycle {
       this.dirLight.intensity = lerp(0.38, 1.85, dayFactor);
     } else {
       this.dirLight.position.copy(this.moonDirection).multiplyScalar(42);
-      this.sunColor.set('#a8ccff');
+      this.sunColor.set('#a8ccff').lerp(this._tmpHorizonTint, horizonWarmth * 0.35);
       this.dirLight.color.copy(this.sunColor);
       this.dirLight.intensity = lerp(0.35, 0.72, this.nightFactor);
     }
@@ -558,6 +1100,71 @@ export class DayNightCycle {
     if (bloomPass) {
       bloomPass.strength = lerp(0.36, 0.26, dayFactor) + this.sunsetFactor * 0.1;
       bloomPass.threshold = lerp(0.86, 0.94, dayFactor);
+    }
+  }
+
+  _disposeMaterialAndTextures(mat, disposedTextures) {
+    if (!mat) return;
+    for (let i = 0; i < TEXTURE_SLOTS.length; i++) {
+      const tex = mat[TEXTURE_SLOTS[i]];
+      if (tex && tex.isTexture && !disposedTextures.has(tex)) {
+        disposedTextures.add(tex);
+        tex.dispose();
+      }
+    }
+    mat.dispose();
+  }
+
+  _disposeObjectTree(rootObj, disposedTextures = new Set()) {
+    if (!rootObj) return;
+    rootObj.traverse((obj) => {
+      if (obj.geometry) {
+        obj.geometry.dispose();
+      }
+      if (obj.material) {
+        if (Array.isArray(obj.material)) {
+          obj.material.forEach((m) => this._disposeMaterialAndTextures(m, disposedTextures));
+        } else {
+          this._disposeMaterialAndTextures(obj.material, disposedTextures);
+        }
+      }
+    });
+  }
+
+  /**
+   * Libera todas as geometrias, materiais e texturas (incluindo texturas 8K do moon.glb,
+   * esfera fallback mesmo se já removida da árvore e sprite do halo lunar).
+   */
+  dispose() {
+    if (this._disposed) return;
+    this._disposed = true;
+
+    const disposedTextures = new Set();
+
+    if (this._fallbackMoonTex) {
+      disposedTextures.add(this._fallbackMoonTex);
+      this._fallbackMoonTex.dispose();
+      this._fallbackMoonTex = null;
+    }
+    if (this._moonHaloTex) {
+      disposedTextures.add(this._moonHaloTex);
+      this._moonHaloTex.dispose();
+      this._moonHaloTex = null;
+    }
+
+    if (this.moonFallbackMesh) {
+      this._disposeObjectTree(this.moonFallbackMesh, disposedTextures);
+      this.moonFallbackMesh = null;
+    }
+    if (this.moonGlbScene) {
+      this._disposeObjectTree(this.moonGlbScene, disposedTextures);
+      this.moonGlbScene = null;
+    }
+
+    this._disposeObjectTree(this.group, disposedTextures);
+
+    if (this.group.parent) {
+      this.group.parent.remove(this.group);
     }
   }
 }

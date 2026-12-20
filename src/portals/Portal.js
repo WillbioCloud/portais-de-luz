@@ -1,12 +1,107 @@
 import * as THREE from 'three';
 import { damp } from '../core/MathUtils.js';
 
+let cachedPortalWoodTex = null;
+
+function getPortalWoodTexture() {
+  if (cachedPortalWoodTex) return cachedPortalWoodTex;
+  if (typeof document === 'undefined') return null;
+
+  const w = 256;
+  const h = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+
+  ctx.fillStyle = '#c8a682';
+  ctx.fillRect(0, 0, w, h);
+
+  // Veios longitudinais suaves de madeira natural
+  for (let i = 0; i < 150; i++) {
+    const x = (i / 150) * w;
+    const alpha = 0.04 + (i % 5) * 0.014;
+    ctx.strokeStyle = i % 2 === 0 ? `rgba(72, 44, 24, ${alpha})` : `rgba(238, 214, 184, ${alpha * 0.75})`;
+    ctx.lineWidth = 1 + (i % 3);
+    ctx.beginPath();
+    for (let y = 0; y <= h; y += 24) {
+      const wave = Math.sin(y * 0.022 + i * 0.45) * 3.2;
+      if (y === 0) ctx.moveTo(x + wave, y);
+      else ctx.lineTo(x + wave, y);
+    }
+    ctx.stroke();
+  }
+
+  // Divisões sutis de tábuas
+  ctx.strokeStyle = 'rgba(58, 34, 18, 0.16)';
+  ctx.lineWidth = 2;
+  [64, 128, 192].forEach((px) => {
+    ctx.beginPath();
+    ctx.moveTo(px, 0);
+    ctx.lineTo(px, h);
+    ctx.stroke();
+  });
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  cachedPortalWoodTex = tex;
+  return tex;
+}
+
 /**
- * Portal Esculpido (estilo arco de porta orgânico, zero formas quadradas).
- * Suporta:
- * - Portal aberto sem porta (Mapa 1: Sala Branca -> Ilha de Praia)
- * - Portal com PORTA arqueada de madeira interativa (Mapa 2: Ilha de Praia -> Caverna)
- *   com colisão física dinâmica enquanto fechada e abertura suave por dobradiça.
+ * Cria uma peça de madeira/pedra retangular com cantos arredondados e chanfro suave
+ * via ExtrudeGeometry (100% orgânico, zero BoxGeometry!).
+ */
+function createBeveledTimberGeometry(width, height, depth, radius = 0.018, bevel = 0.012) {
+  const hw = Math.max(0.02, width * 0.5 - bevel);
+  const hh = Math.max(0.02, height * 0.5 - bevel);
+  const r = Math.min(radius, hw * 0.45, hh * 0.45);
+
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw + r, -hh);
+  shape.lineTo(hw - r, -hh);
+  shape.quadraticCurveTo(hw, -hh, hw, -hh + r);
+  shape.lineTo(hw, hh - r);
+  shape.quadraticCurveTo(hw, hh, hw - r, hh);
+  shape.lineTo(-hw + r, hh);
+  shape.quadraticCurveTo(-hw, hh, -hw, hh - r);
+  shape.lineTo(-hw, -hh + r);
+  shape.quadraticCurveTo(-hw, -hh, -hw + r, -hh);
+
+  const innerDepth = Math.max(0.008, depth - bevel * 2);
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: innerDepth,
+    bevelEnabled: true,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments: 3,
+    curveSegments: 8,
+  });
+  geo.translate(0, 0, -innerDepth * 0.5);
+
+  // Normaliza UVs para alinhamento limpo dos veios da madeira
+  const pos = geo.attributes.position;
+  const uv = geo.attributes.uv;
+  if (uv) {
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      uv.setXY(i, (x + z) * 0.85 + 0.5, y * 0.65 + 0.5);
+    }
+    uv.needsUpdate = true;
+  }
+  return geo;
+}
+
+/**
+ * Portal do mundo Portais de Luz (zero BoxGeometry!).
+ * Suporta duas arquiteturas:
+ * - 'arch' (padrão): Arco esculpido etéreo (Sala Branca / Caverna)
+ * - 'wood-house': Portal simples e acolhedor de madeira estilo porta de casa real
+ *   (batentes, alizar, verga de madeira, soleira baixa e porta de madeira almofadada com maçaneta)
  */
 export class Portal {
   constructor(config) {
@@ -14,22 +109,45 @@ export class Portal {
     this.targetMapId = config.targetMapId;
     this.targetSpawnId = config.targetSpawnId || 'default';
     this.label = config.label || 'Portal';
+    this.variant = config.variant || 'arch';
+    this.isWoodHouse = this.variant === 'wood-house';
+
     this.hasDoor = Boolean(config.hasDoor);
+    this.staticOpenDoor = Boolean(config.staticOpenDoor) && !this.hasDoor;
     this.isOpen = !this.hasDoor;
 
     // Estado da porta articulada (quando hasDoor = true)
     this.doorTargetOpen = this.isOpen;
-    this.doorAngle = this.isOpen ? -1.92 : 0;
+    this.doorAngle = this.isOpen ? -1.86 : 0;
     this.doorOpenProgress = this.isOpen ? 1 : 0;
     this.doorPivot = null;
     this.doorCollider = null;
     this.doorLabel = config.doorLabel || 'Abrir porta do portal';
 
-    // Dimensões da abertura
-    this.openHalfWidth = config.openHalfWidth || 1.12;
-    this.sideHeight = config.sideHeight || 2.15;
-    this.archRadius = this.openHalfWidth;
-    this.totalOpenHeight = this.sideHeight + this.archRadius;
+    // Dimensões da abertura (porta de casa tem proporção retangular residencial clássica)
+    if (this.isWoodHouse) {
+      this.openHalfWidth = config.openHalfWidth || 0.94;
+      this.sideHeight = config.sideHeight || 2.46;
+      this.archRadius = 0;
+      this.totalOpenHeight = this.sideHeight;
+      this.step1RadiusX = 1.52;
+      this.step1RadiusZ = 0.88;
+      this.step1Height = 0.06;
+      this.step2RadiusX = 1.22;
+      this.step2RadiusZ = 0.54;
+      this.step2Height = 0.12;
+    } else {
+      this.openHalfWidth = config.openHalfWidth || 1.12;
+      this.sideHeight = config.sideHeight || 2.15;
+      this.archRadius = this.openHalfWidth;
+      this.totalOpenHeight = this.sideHeight + this.archRadius;
+      this.step1RadiusX = 2.65;
+      this.step1RadiusZ = 1.65;
+      this.step1Height = 0.14;
+      this.step2RadiusX = 2.08;
+      this.step2RadiusZ = 1.18;
+      this.step2Height = 0.28;
+    }
 
     // Paleta
     this.colorPrimary = new THREE.Color(config.colorPrimary || '#47c8cf');
@@ -37,7 +155,8 @@ export class Portal {
     this.colorRim = new THREE.Color(config.colorRim || '#ffffff');
     this.stoneColor = new THREE.Color(config.stoneColor || '#e8e0d4');
     this.accentColor = new THREE.Color(config.accentColor || '#c8a566');
-    this.doorWoodColor = new THREE.Color(config.doorWoodColor || '#6e4a31');
+    this.doorWoodColor = new THREE.Color(config.doorWoodColor || '#7d5335');
+    this.frameWoodColor = new THREE.Color(config.frameWoodColor || '#6b452a');
 
     this.group = new THREE.Group();
     this.position = new THREE.Vector3(...(config.position || [0, 0, -12]));
@@ -46,20 +165,20 @@ export class Portal {
     this.group.position.copy(this.position);
     this.group.rotation.y = this.rotationY;
 
-    this.step1RadiusX = 2.65;
-    this.step1RadiusZ = 1.65;
-    this.step1Height = 0.14;
-    this.step2RadiusX = 2.08;
-    this.step2RadiusZ = 1.18;
-    this.step2Height = 0.28;
-
     this.veilUniforms = {
       uTime: { value: 0 },
       uProximity: { value: 0 },
-      uOpenFactor: { value: this.isOpen ? 1.0 : 0.25 },
+      uOpenFactor: { value: this.isOpen ? 1.0 : 0.22 },
       uColorA: { value: this.colorPrimary },
       uColorB: { value: this.colorSecondary },
       uColorRim: { value: this.colorRim },
+    };
+
+    this._moteUniforms = {
+      uTime: { value: 0 },
+      uPixelRatio: { value: typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1 },
+      uColor: { value: this.colorSecondary.clone() },
+      uOpacity: { value: this.isWoodHouse ? 0.58 : 0.78 },
     };
 
     this.proximity = 0;
@@ -67,16 +186,247 @@ export class Portal {
     this._localPrev = new THREE.Vector3();
     this._localCurr = new THREE.Vector3();
 
-    this._buildSculptedDoorway();
-    this._buildPortalVeil();
-    if (this.hasDoor) {
-      this._buildSculptedArchedDoor();
+    if (this.isWoodHouse) {
+      this._buildWoodenHouseDoorway();
+      this._buildPortalVeil();
+      if (this.hasDoor || this.staticOpenDoor) {
+        this._buildWoodenHouseDoor();
+      }
+    } else {
+      this._buildSculptedDoorway();
+      this._buildPortalVeil();
+      if (this.hasDoor) {
+        this._buildSculptedArchedDoor();
+      }
     }
+
     this._buildFloatingMotes();
     this._buildPortalLight();
 
     this.group.updateMatrixWorld(true);
     this._invMatrix.copy(this.group.matrixWorld).invert();
+  }
+
+  /**
+   * Portal simples e natural de madeira estilo porta de casa:
+   * soleira baixa de tábuas chanfradas, batentes laterais, alizares (molduras retas)
+   * e verga/pestana superior limpa em madeira com veios naturais.
+   */
+  _buildWoodenHouseDoorway() {
+    const woodTex = getPortalWoodTexture();
+
+    const frameMat = new THREE.MeshStandardMaterial({
+      color: this.frameWoodColor,
+      map: woodTex,
+      roughness: 0.84,
+      metalness: 0.03,
+    });
+
+    const casingMat = new THREE.MeshStandardMaterial({
+      color: this.frameWoodColor.clone().multiplyScalar(1.12),
+      map: woodTex,
+      roughness: 0.80,
+      metalness: 0.03,
+    });
+
+    const sillStoneMat = new THREE.MeshStandardMaterial({
+      color: '#a89f92',
+      roughness: 0.90,
+      metalness: 0.03,
+    });
+
+    this._hardwareMat = new THREE.MeshStandardMaterial({
+      color: '#b89258',
+      roughness: 0.38,
+      metalness: 0.68,
+    });
+
+    // 1. Base baixa discreta sob a porta (pedra rústica rasa + degrau/soleira de madeira)
+    const basePadGeo = createBeveledTimberGeometry(
+      this.step1RadiusX * 1.85,
+      this.step1RadiusZ * 1.65,
+      this.step1Height + 0.04,
+      0.16,
+      0.018
+    );
+    basePadGeo.rotateX(-Math.PI / 2);
+    const basePad = new THREE.Mesh(basePadGeo, sillStoneMat);
+    basePad.position.y = this.step1Height * 0.5 - 0.01;
+    basePad.castShadow = true;
+    basePad.receiveShadow = true;
+    this.group.add(basePad);
+
+    const woodStepGeo = createBeveledTimberGeometry(
+      this.openHalfWidth * 2 + 0.56,
+      0.86,
+      0.075,
+      0.06,
+      0.014
+    );
+    woodStepGeo.rotateX(-Math.PI / 2);
+    const woodStep = new THREE.Mesh(woodStepGeo, frameMat);
+    woodStep.position.y = this.step2Height - 0.032;
+    woodStep.castShadow = true;
+    woodStep.receiveShadow = true;
+    this.group.add(woodStep);
+
+    // Soleira elevada interna onde a folha da porta encosta
+    const thresholdGeo = createBeveledTimberGeometry(this.openHalfWidth * 2 + 0.30, 0.28, 0.036, 0.02, 0.008);
+    thresholdGeo.rotateX(-Math.PI / 2);
+    const threshold = new THREE.Mesh(thresholdGeo, casingMat);
+    threshold.position.y = this.step2Height + 0.008;
+    threshold.receiveShadow = true;
+    this.group.add(threshold);
+
+    // 2. Batentes verticais de madeira (jambs) + alizares (guarnições frente e verso)
+    const jambW = 0.15;
+    const jambDepth = 0.24;
+    const jambH = this.sideHeight + 0.06;
+    const jambX = this.openHalfWidth + jambW * 0.5;
+    const baseY = this.step2Height;
+
+    const jambGeo = createBeveledTimberGeometry(jambW, jambH, jambDepth, 0.016, 0.01);
+    const sideCasingGeo = createBeveledTimberGeometry(0.115, jambH + 0.08, 0.032, 0.01, 0.007);
+
+    [-jambX, jambX].forEach((px) => {
+      const jamb = new THREE.Mesh(jambGeo, frameMat);
+      jamb.position.set(px, baseY + jambH * 0.5, 0);
+      jamb.castShadow = true;
+      jamb.receiveShadow = true;
+      this.group.add(jamb);
+
+      // Alizar (moldura clássica de porta de casa) nos dois lados
+      const casingX = px + Math.sign(px) * 0.025;
+      [-1, 1].forEach((zSign) => {
+        const casing = new THREE.Mesh(sideCasingGeo, casingMat);
+        casing.position.set(casingX, baseY + (jambH + 0.08) * 0.5, zSign * (jambDepth * 0.5 + 0.012));
+        casing.castShadow = true;
+        casing.receiveShadow = true;
+        this.group.add(casing);
+      });
+    });
+
+    // 3. Verga superior horizontal (lintel) + alizar superior + pestana simples de porta de casa
+    const headerW = (this.openHalfWidth + jambW) * 2 + 0.06;
+    const headerH = 0.17;
+    const headerY = baseY + this.sideHeight + headerH * 0.5;
+
+    const headerGeo = createBeveledTimberGeometry(headerW, headerH, jambDepth + 0.02, 0.016, 0.01);
+    const headerMesh = new THREE.Mesh(headerGeo, frameMat);
+    headerMesh.position.set(0, headerY, 0);
+    headerMesh.castShadow = true;
+    headerMesh.receiveShadow = true;
+    this.group.add(headerMesh);
+
+    const topCasingW = headerW + 0.14;
+    const topCasingGeo = createBeveledTimberGeometry(topCasingW, 0.125, 0.036, 0.012, 0.008);
+    [-1, 1].forEach((zSign) => {
+      const topCasing = new THREE.Mesh(topCasingGeo, casingMat);
+      topCasing.position.set(0, headerY + 0.01, zSign * (jambDepth * 0.5 + 0.016));
+      topCasing.castShadow = true;
+      this.group.add(topCasing);
+    });
+
+    // Pestana superior discreta (acabamento reto de madeira no topo do portal)
+    const capGeo = createBeveledTimberGeometry(topCasingW + 0.14, 0.068, jambDepth + 0.14, 0.018, 0.012);
+    const capMesh = new THREE.Mesh(capGeo, frameMat);
+    capMesh.position.set(0, headerY + headerH * 0.5 + 0.032, 0);
+    capMesh.castShadow = true;
+    capMesh.receiveShadow = true;
+    this.group.add(capMesh);
+  }
+
+  /**
+   * Porta clássica de madeira de casa (4 almofadas entalhadas + maçaneta redonda tradicional + espelho + dobradiças).
+   */
+  _buildWoodenHouseDoor() {
+    const woodTex = getPortalWoodTexture();
+    const w = this.openHalfWidth * 2 - 0.03;
+    const doorH = this.sideHeight - 0.02;
+    const doorThick = 0.068;
+
+    this.doorPivot = new THREE.Group();
+    this.doorPivot.position.set(-this.openHalfWidth + 0.015, this.step2Height + 0.015, 0.045);
+    this.group.add(this.doorPivot);
+
+    const doorLeafMat = new THREE.MeshStandardMaterial({
+      color: this.doorWoodColor,
+      map: woodTex,
+      roughness: 0.78,
+      metalness: 0.03,
+    });
+
+    const panelInsetMat = new THREE.MeshStandardMaterial({
+      color: this.doorWoodColor.clone().multiplyScalar(0.84),
+      map: woodTex,
+      roughness: 0.82,
+      metalness: 0.03,
+    });
+
+    // Folha principal retangular chanfrada da porta
+    const slabGeo = createBeveledTimberGeometry(w, doorH, doorThick, 0.014, 0.01);
+    const slab = new THREE.Mesh(slabGeo, doorLeafMat);
+    slab.position.set(w * 0.5, doorH * 0.5, 0);
+    slab.castShadow = true;
+    slab.receiveShadow = true;
+    this.doorPivot.add(slab);
+
+    // 4 almofadas clássicas de porta de madeira residencial (2 superiores altas + 2 inferiores)
+    const colCenters = [w * 0.285, w * 0.715];
+    const panelW = w * 0.31;
+    const upperPanelH = doorH * 0.42;
+    const lowerPanelH = doorH * 0.28;
+    const upperPanelY = doorH * 0.69;
+    const lowerPanelY = doorH * 0.24;
+
+    const upperPanelGeo = createBeveledTimberGeometry(panelW, upperPanelH, 0.026, 0.012, 0.009);
+    const lowerPanelGeo = createBeveledTimberGeometry(panelW, lowerPanelH, 0.026, 0.012, 0.009);
+
+    [-1, 1].forEach((zSign) => {
+      const zOff = zSign * (doorThick * 0.5 + 0.004);
+      colCenters.forEach((cx) => {
+        const upP = new THREE.Mesh(upperPanelGeo, panelInsetMat);
+        upP.position.set(cx, upperPanelY, zOff);
+        upP.castShadow = true;
+        upP.receiveShadow = true;
+        this.doorPivot.add(upP);
+
+        const lowP = new THREE.Mesh(lowerPanelGeo, panelInsetMat);
+        lowP.position.set(cx, lowerPanelY, zOff);
+        lowP.castShadow = true;
+        lowP.receiveShadow = true;
+        this.doorPivot.add(lowP);
+      });
+
+      // Espelho vertical da fechadura + maçaneta redonda clássica de porta de casa
+      const handleX = w - 0.145;
+      const handleY = 1.06;
+
+      const plateGeo = createBeveledTimberGeometry(0.056, 0.21, 0.014, 0.018, 0.004);
+      const plate = new THREE.Mesh(plateGeo, this._hardwareMat);
+      plate.position.set(handleX, handleY - 0.02, zSign * (doorThick * 0.5 + 0.006));
+      this.doorPivot.add(plate);
+
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.018, 0.055, 12), this._hardwareMat);
+      stem.rotation.x = Math.PI / 2;
+      stem.position.set(handleX, handleY + 0.02, zSign * (doorThick * 0.5 + 0.032));
+      this.doorPivot.add(stem);
+
+      const knob = new THREE.Mesh(new THREE.SphereGeometry(0.042, 16, 14), this._hardwareMat);
+      knob.scale.set(1.0, 1.0, 0.82);
+      knob.position.set(handleX, handleY + 0.02, zSign * (doorThick * 0.5 + 0.068));
+      knob.castShadow = true;
+      this.doorPivot.add(knob);
+    });
+
+    // 3 dobradiças discretas na lateral esquerda
+    [0.36, 1.22, 2.08].forEach((hy) => {
+      const hinge = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.14, 10), this._hardwareMat);
+      hinge.position.set(0.005, hy, 0);
+      this.doorPivot.add(hinge);
+    });
+
+    this.doorPivot.rotation.y = this.staticOpenDoor ? -1.72 : this.doorAngle;
   }
 
   _buildSculptedDoorway() {
@@ -239,21 +589,15 @@ export class Portal {
     this.group.add(haloGem);
   }
 
-  /**
-   * Constrói uma porta arqueada orgânica de madeira esculpida com ferragens de bronze
-   * que gira suavemente na dobradiça esquerda ao interagir.
-   */
   _buildSculptedArchedDoor() {
     const w = this.openHalfWidth * 2 - 0.08;
     const halfW = w / 2;
     const sideH = this.sideHeight - 0.03;
 
-    // Pivô posicionado exatamente na dobradiça esquerda da abertura
     this.doorPivot = new THREE.Group();
     this.doorPivot.position.set(-this.openHalfWidth + 0.04, this.step2Height + 0.01, 0.06);
     this.group.add(this.doorPivot);
 
-    // Folha arqueada extrudada com chanfro suave (zero BoxGeometry!)
     const shape = new THREE.Shape();
     shape.moveTo(0, 0);
     shape.lineTo(w, 0);
@@ -296,9 +640,7 @@ export class Portal {
     doorLeaf.receiveShadow = true;
     this.doorPivot.add(doorLeaf);
 
-    // Detalhes curvos esculpidos em relevo nos dois lados da porta (frente e verso)
     [-0.068, 0.068].forEach((zSide) => {
-      // Medalhão circular central estilo Sky
       const medallion = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.032, 12, 32), this._bronzeMat);
       medallion.position.set(halfW, 1.85, zSide);
       this.doorPivot.add(medallion);
@@ -307,7 +649,6 @@ export class Portal {
       innerMedallion.position.set(halfW, 1.85, zSide);
       this.doorPivot.add(innerMedallion);
 
-      // Gema central que acende sutilmente convidando o jogador a abrir a porta
       const doorGem = new THREE.Mesh(
         new THREE.SphereGeometry(0.08, 16, 12),
         new THREE.MeshStandardMaterial({
@@ -321,7 +662,6 @@ export class Portal {
       doorGem.position.set(halfW, 1.85, zSide);
       this.doorPivot.add(doorGem);
 
-      // Ripas verticais torneadas sutis (cilindros finos sem quinas)
       for (let i = 1; i <= 3; i++) {
         const rx = (i / 4) * w;
         const rib = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, sideH - 0.12, 10), trimWoodMat);
@@ -329,7 +669,6 @@ export class Portal {
         this.doorPivot.add(rib);
       }
 
-      // Alça / Argola de bronze de puxar à direita
       const handleBase = new THREE.Mesh(new THREE.SphereGeometry(0.065, 14, 12), this._bronzeMat);
       handleBase.scale.set(1, 1, 0.65);
       handleBase.position.set(w - 0.26, 1.22, zSide);
@@ -340,7 +679,6 @@ export class Portal {
       this.doorPivot.add(handleRing);
     });
 
-    // Dobradiças cilíndricas curvas de bronze na lateral esquerda
     [0.55, 1.65].forEach((hy) => {
       const hinge = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.22, 12), this._bronzeMat);
       hinge.position.set(0.02, hy, 0);
@@ -355,31 +693,37 @@ export class Portal {
     const w = this.openHalfWidth + 0.02;
     const sideH = this.sideHeight;
 
-    const shape = new THREE.Shape();
-    shape.moveTo(-w, 0);
-    shape.lineTo(w, 0);
-    shape.lineTo(w, sideH);
+    let geo;
+    if (this.isWoodHouse) {
+      geo = new THREE.PlaneGeometry(w * 2, sideH + 0.03, 18, 22);
+      geo.translate(0, (sideH + 0.03) * 0.5, 0);
+    } else {
+      const shape = new THREE.Shape();
+      shape.moveTo(-w, 0);
+      shape.lineTo(w, 0);
+      shape.lineTo(w, sideH);
 
-    const segs = 32;
-    for (let i = 0; i <= segs; i++) {
-      const theta = (i / segs) * Math.PI;
-      const lift = Math.sin(theta) * 0.13;
-      const x = Math.cos(theta) * w;
-      const y = sideH + Math.sin(theta) * w + lift;
-      shape.lineTo(x, y);
-    }
-    shape.lineTo(-w, 0);
+      const segs = 32;
+      for (let i = 0; i <= segs; i++) {
+        const theta = (i / segs) * Math.PI;
+        const lift = Math.sin(theta) * 0.13;
+        const x = Math.cos(theta) * w;
+        const y = sideH + Math.sin(theta) * w + lift;
+        shape.lineTo(x, y);
+      }
+      shape.lineTo(-w, 0);
 
-    const geo = new THREE.ShapeGeometry(shape, 36);
-    const pos = geo.attributes.position;
-    const uv = geo.attributes.uv;
-    const maxH = sideH + w + 0.14;
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i);
-      const y = pos.getY(i);
-      uv.setXY(i, (x + w) / (2 * w), y / maxH);
+      geo = new THREE.ShapeGeometry(shape, 36);
+      const pos = geo.attributes.position;
+      const uv = geo.attributes.uv;
+      const maxH = sideH + w + 0.14;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i);
+        const y = pos.getY(i);
+        uv.setXY(i, (x + w) / (2 * w), y / maxH);
+      }
+      uv.needsUpdate = true;
     }
-    uv.needsUpdate = true;
 
     const veilMat = new THREE.ShaderMaterial({
       uniforms: this.veilUniforms,
@@ -395,7 +739,7 @@ export class Portal {
         void main() {
           vUv = uv;
           vec3 p = position;
-          float wave = sin(p.y * 2.8 - uTime * 2.1 + p.x * 1.9) * (0.032 + uProximity * 0.045);
+          float wave = sin(p.y * 2.8 - uTime * 2.1 + p.x * 1.9) * (0.026 + uProximity * 0.04);
           float edgeMask = sin(uv.x * 3.14159265) * sin(uv.y * 3.14159265);
           p.z += wave * edgeMask;
           vec4 worldPosition = modelMatrix * vec4(p, 1.0);
@@ -444,9 +788,9 @@ export class Portal {
           float edge = smoothstep(0.0, 0.14, min(edgeX, edgeY));
           float rim = 1.0 - edge;
           col = mix(col, uColorRim, rim * 0.68);
-          col *= (1.14 + uProximity * 0.24 + rim * 0.18) * mix(0.55, 1.0, uOpenFactor);
+          col *= (1.12 + uProximity * 0.24 + rim * 0.16) * mix(0.45, 1.0, uOpenFactor);
 
-          float alpha = (mix(0.78, 0.96, rim) + uProximity * 0.12) * mix(0.28, 1.0, uOpenFactor);
+          float alpha = (mix(0.78, 0.96, rim) + uProximity * 0.12) * mix(0.18, 1.0, uOpenFactor);
           gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.96));
         }
       `,
@@ -458,31 +802,60 @@ export class Portal {
     this.group.add(this.veilMesh);
   }
 
+  /**
+   * Partículas luminosas perfeitamente CIRCULARES e suaves (zero quadrados pixelados!).
+   */
   _buildFloatingMotes() {
-    const count = 84;
+    const count = this.isWoodHouse ? 34 : 72;
     const positions = new Float32Array(count * 3);
     const phases = new Float32Array(count);
+    const sizes = new Float32Array(count);
 
     for (let i = 0; i < count; i++) {
       const angle = Math.random() * Math.PI * 2;
-      const r = 0.75 + Math.random() * 1.15;
+      const r = (this.isWoodHouse ? 0.55 : 0.75) + Math.random() * (this.isWoodHouse ? 0.85 : 1.15);
       positions[i * 3] = Math.cos(angle) * r;
-      positions[i * 3 + 1] = 0.35 + Math.random() * 3.3;
-      positions[i * 3 + 2] = (Math.random() - 0.5) * 1.3;
+      positions[i * 3 + 1] = 0.25 + Math.random() * 2.65;
+      positions[i * 3 + 2] = (Math.random() - 0.5) * 0.95;
       phases[i] = Math.random() * Math.PI * 2;
+      sizes[i] = (this.isWoodHouse ? 3.5 : 4.5) + Math.random() * 4.0;
     }
 
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geo.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
 
-    const mat = new THREE.PointsMaterial({
-      color: this.colorSecondary,
-      size: 0.085,
+    const mat = new THREE.ShaderMaterial({
+      uniforms: this._moteUniforms,
       transparent: true,
-      opacity: 0.78,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
+      vertexShader: /* glsl */ `
+        attribute float aPhase;
+        attribute float aSize;
+        varying float vAlpha;
+        uniform float uTime;
+        uniform float uPixelRatio;
+        void main() {
+          vAlpha = 0.45 + 0.55 * (0.5 + 0.5 * sin(uTime * 2.2 + aPhase));
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          gl_Position = projectionMatrix * mvPos;
+          gl_PointSize = aSize * uPixelRatio * (5.5 / max(1.5, -mvPos.z));
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        varying float vAlpha;
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        void main() {
+          vec2 uv = gl_PointCoord - vec2(0.5);
+          float d = length(uv);
+          if (d > 0.5) discard;
+          float glow = exp(-d * d * 20.0);
+          gl_FragColor = vec4(uColor * 1.25, glow * vAlpha * uOpacity);
+        }
+      `,
     });
 
     this.motes = new THREE.Points(geo, mat);
@@ -491,8 +864,8 @@ export class Portal {
   }
 
   _buildPortalLight() {
-    this.glowLight = new THREE.PointLight(this.colorPrimary, 2.2, 9.5, 1.8);
-    this.glowLight.position.set(0, 1.85, 0.4);
+    this.glowLight = new THREE.PointLight(this.colorPrimary, this.isWoodHouse ? 1.7 : 2.2, 8.5, 1.8);
+    this.glowLight.position.set(0, 1.55, 0.38);
     this.group.add(this.glowLight);
   }
 
@@ -502,9 +875,6 @@ export class Portal {
     soundEngine?.playDoorOpen();
   }
 
-  /**
-   * Retorna um descritor interativo para o InteractionSystem quando o portal possui porta fechada.
-   */
   getDoorInteractable() {
     if (!this.hasDoor) return null;
     return {
@@ -523,21 +893,35 @@ export class Portal {
 
   registerColliders(physicsWorld) {
     this.group.updateMatrixWorld(true);
-    const pillarOffsetX = this.openHalfWidth + 0.25;
+    const pillarOffsetX = this.isWoodHouse ? this.openHalfWidth + 0.12 : this.openHalfWidth + 0.25;
+    const pillarRadius = this.isWoodHouse ? 0.18 : 0.31;
     const leftLocal = new THREE.Vector3(-pillarOffsetX, 0, 0).applyMatrix4(this.group.matrixWorld);
     const rightLocal = new THREE.Vector3(pillarOffsetX, 0, 0).applyMatrix4(this.group.matrixWorld);
 
-    physicsWorld.addCylinder(leftLocal.x, leftLocal.z, 0.31, this.position.y, this.position.y + 3.6, `${this.id}_left_pillar`);
-    physicsWorld.addCylinder(rightLocal.x, rightLocal.z, 0.31, this.position.y, this.position.y + 3.6, `${this.id}_right_pillar`);
+    physicsWorld.addCylinder(
+      leftLocal.x,
+      leftLocal.z,
+      pillarRadius,
+      this.position.y,
+      this.position.y + 3.2,
+      `${this.id}_left_pillar`
+    );
+    physicsWorld.addCylinder(
+      rightLocal.x,
+      rightLocal.z,
+      pillarRadius,
+      this.position.y,
+      this.position.y + 3.2,
+      `${this.id}_right_pillar`
+    );
 
     if (this.hasDoor) {
-      // Colisor fino bloqueando o vão central enquanto a porta estiver fechada
       this.doorCollider = physicsWorld.addBox(
         this.position.x,
-        this.position.y + this.step2Height + 1.5,
+        this.position.y + this.step2Height + 1.35,
         this.position.z,
         this.openHalfWidth,
-        1.5,
+        1.35,
         0.16,
         this.rotationY,
         `${this.id}_door_blocker`
@@ -554,6 +938,16 @@ export class Portal {
     const lx = dx * cos - dz * sin;
     const lz = dx * sin + dz * cos;
 
+    if (this.isWoodHouse) {
+      if (Math.abs(lx) <= this.step2RadiusX && Math.abs(lz) <= this.step2RadiusZ) {
+        return this.position.y + this.step2Height;
+      }
+      if (Math.abs(lx) <= this.step1RadiusX && Math.abs(lz) <= this.step1RadiusZ) {
+        return this.position.y + this.step1Height;
+      }
+      return -Infinity;
+    }
+
     const e2 = (lx * lx) / (this.step2RadiusX * this.step2RadiusX) + (lz * lz) / (this.step2RadiusZ * this.step2RadiusZ);
     if (e2 <= 1.0) return this.position.y + this.step2Height;
 
@@ -564,7 +958,7 @@ export class Portal {
   }
 
   getWorldCenter(out = new THREE.Vector3()) {
-    return out.set(0, this.step2Height + this.sideHeight * 0.65, 0).applyMatrix4(this.group.matrixWorld);
+    return out.set(0, this.step2Height + this.sideHeight * 0.55, 0).applyMatrix4(this.group.matrixWorld);
   }
 
   getExitSpawn(distance = 2.6) {
@@ -607,15 +1001,16 @@ export class Portal {
 
   update(dt, elapsedTime, playerPos) {
     this.veilUniforms.uTime.value = elapsedTime;
+    this._moteUniforms.uTime.value = elapsedTime;
 
-    // Animação suave da porta articulada
     if (this.hasDoor && this.doorPivot) {
-      const targetAngle = this.doorTargetOpen ? -1.95 : 0;
+      const targetAngle = this.doorTargetOpen ? -1.92 : 0;
       this.doorAngle = damp(this.doorAngle, targetAngle, 4.6, dt);
       this.doorPivot.rotation.y = this.doorAngle;
 
-      this.doorOpenProgress = THREE.MathUtils.clamp(Math.abs(this.doorAngle) / 1.9, 0, 1);
+      this.doorOpenProgress = THREE.MathUtils.clamp(Math.abs(this.doorAngle) / 1.88, 0, 1);
       this.veilUniforms.uOpenFactor.value = this.doorOpenProgress;
+      this._moteUniforms.uOpacity.value = (this.isWoodHouse ? 0.16 : 0.35) + this.doorOpenProgress * 0.52;
 
       if (this.doorOpenProgress > 0.45) {
         this.isOpen = true;
@@ -633,8 +1028,9 @@ export class Portal {
     this.veilUniforms.uProximity.value = this.proximity;
 
     if (this.glowLight) {
-      const openBoost = this.hasDoor ? 0.35 + this.doorOpenProgress * 0.65 : 1.0;
-      this.glowLight.intensity = (2.0 + Math.sin(elapsedTime * 2.2) * 0.25 + this.proximity * 2.4) * openBoost;
+      const openBoost = this.hasDoor ? 0.18 + this.doorOpenProgress * 0.82 : 1.0;
+      const baseGlow = this.isWoodHouse ? 1.5 : 2.0;
+      this.glowLight.intensity = (baseGlow + Math.sin(elapsedTime * 2.2) * 0.2 + this.proximity * 2.0) * openBoost;
     }
 
     if (this.haloGem) {
@@ -645,11 +1041,12 @@ export class Portal {
 
     if (this.motes) {
       const posAttr = this.motes.geometry.attributes.position;
+      const maxMoteY = this.isWoodHouse ? 2.7 : 3.7;
       for (let i = 0; i < posAttr.count; i++) {
-        let y = posAttr.getY(i) + dt * (0.28 + this.proximity * 0.35);
-        if (y > 3.7) y = 0.25;
+        let y = posAttr.getY(i) + dt * (0.22 + this.proximity * 0.3);
+        if (y > maxMoteY) y = 0.22;
         const ph = this.motePhases[i];
-        const x = posAttr.getX(i) + Math.sin(elapsedTime * 1.4 + ph) * dt * 0.12;
+        const x = posAttr.getX(i) + Math.sin(elapsedTime * 1.4 + ph) * dt * 0.1;
         posAttr.setXY(i, x, y);
       }
       posAttr.needsUpdate = true;
