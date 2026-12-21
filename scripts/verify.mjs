@@ -10,7 +10,14 @@ import { CharacterModel } from '../src/character/CharacterModel.js';
 import { Map01_WhiteRoom } from '../src/maps/Map01_WhiteRoom.js';
 import { Map02_BeachIsland } from '../src/maps/Map02_BeachIsland.js';
 import { Map03_DarkCave } from '../src/maps/Map03_DarkCave.js';
-import { Map04_ForestPreview } from '../src/maps/Map04_ForestPreview.js';
+import {
+  Map04_DenseForest,
+  RUINS_CENTER,
+  ALTAR_CENTER,
+  ALTAR_RING_RADIUS,
+  POND_CENTER,
+} from '../src/maps/Map04_DenseForest.js';
+import { Map05_CinemaPreview } from '../src/maps/Map05_CinemaPreview.js';
 import { createMapById } from '../src/maps/MapRegistry.js';
 import { CHROMATIC_NOTES, detectPitchYIN } from '../src/audio/VoicePitchDetector.js';
 import {
@@ -455,15 +462,235 @@ function testStage1AndStage2Refined() {
   assert.equal(hudTorchVisible, false, 'Sair do mapa deve limpar a tocha e ocultar o indicador');
   map3.dispose(scene);
 
+  // =============================================
+  // ETAPA 4: Floresta Densa (Trilha em S + Ruínas + Altar + Fauna + Precipício + Porta Dupla de Cinema -> Cinema Preview)
+  // =============================================
   const map4 = createMapById('dense-forest');
-  assert.ok(map4 instanceof Map04_ForestPreview, 'Destino dense-forest deve carregar Map04_ForestPreview');
+  assert.ok(map4 instanceof Map04_DenseForest, 'Destino dense-forest deve carregar Map04_DenseForest');
   map4.build(scene);
+  map4.configureEnvironment(scene, null, null);
   map4.registerPhysics(physicsWorld);
-  assert.equal(map4.getPortals()[0].targetMapId, 'dark-cave', 'Preview da Floresta deve ter portal de retorno para dark-cave');
+
+  assert.equal(map4.ambience, 'dense-forest', 'Floresta deve usar ambiência procedural dense-forest');
+  assert.equal(map4.surfaceType, 'forest', 'Floresta deve usar passos de terra/folhas secas (forest)');
+  assert.equal(map4.portals.length, 2, 'Floresta deve possuir portal de retorno à Caverna e Porta Dupla de Cinema');
+  assert.equal(map4.returnPortal.targetMapId, 'dark-cave');
+  assert.equal(map4.returnPortal.targetSpawnId, 'from-forest');
+  assert.equal(map4.cinemaPortal.targetMapId, 'cinema');
+  assert.equal(map4.cinemaPortal.variant, 'cinema-double-door');
+
+  // Valida travessia de retorno pela escadaria de pedra do arco musgoso Sul -> Caverna Escura (from-forest)
+  const southTestPlayer = new CharacterPhysics();
+  const southSpawn = map4.getSpawnPoint('from-cave');
+  southTestPlayer.teleport(southSpawn.position, 0);
+  const walkSouthDir = new THREE.Vector3(0, 0, 1);
+  let crossedBackToCave = null;
+  for (let i = 0; i < 180; i++) {
+    southTestPlayer.update(1 / 60, { x: 0, y: 1 }, walkSouthDir, camRight, false, false, physicsWorld, i / 60);
+    const hit = map4.returnPortal.checkCrossing(southTestPlayer.prevPosition, southTestPlayer.position);
+    if (hit) {
+      crossedBackToCave = hit;
+      break;
+    }
+  }
+  assert.ok(
+    crossedBackToCave &&
+      crossedBackToCave.portal.targetMapId === 'dark-cave' &&
+      crossedBackToCave.portal.targetSpawnId === 'from-forest',
+    'Subir os degraus de pedra do arco Sul deve permitir retornar à Caverna Escura'
+  );
+  console.log('✓ Portal final da Caverna <-> Entrada Sul da Floresta Densa (arco musgoso com degraus, ida e volta) OK.');
+
+  // 1. Performance Mobile: Vegetação repetida via THREE.InstancedMesh + Raios de Sol Volumétricos
+  let instancedCount = 0;
+  let totalInstances = 0;
+  map4.root.traverse((obj) => {
+    if (obj.isInstancedMesh) {
+      instancedCount++;
+      totalInstances += obj.count;
+    }
+  });
+  assert.ok(instancedCount >= 7, `Vegetação deve usar múltiplos InstancedMesh (obtido=${instancedCount})`);
+  assert.ok(totalInstances >= 1200, `Floresta densa deve instanciar centenas de elementos com baixo draw call (total=${totalInstances})`);
+  assert.ok(map4.godRayUniforms.length >= 6, 'Floresta deve ter múltiplos raios de sol volumétricos (God Rays)');
+  assert.ok(map4.pollenMotes && map4.pollenMotes.isPoints, 'Pólen dourado circular deve flutuar nos feixes de sol');
+  console.log(`✓ Performance Mobile OK: ${instancedCount} InstancedMeshes renderizando ${totalInstances} instâncias + ${map4.godRayUniforms.length} God Rays.`);
+
+  // 2. Planta fiel: Trilha em S + Riacho com água física + Ruínas Antigas escaláveis + Clareira em Anel do Altar
+  assert.ok(map4.getTrailBlend(-11.0, 28.0) > 0.6, 'Trilha em S deve curvar para Oeste na metade sul');
+  assert.ok(map4.getTrailBlend(11.0, -4.0) > 0.6, 'Trilha em S deve voltar para Leste na metade central');
+  assert.ok(
+    map4.getTrailBlend(ALTAR_CENTER[0] + ALTAR_RING_RADIUS, ALTAR_CENTER[1]) > 0.7,
+    'Clareira Oeste deve possuir trilha circular em anel ao redor do Altar'
+  );
+  assert.equal(map4.hasWater(), true, 'Floresta deve possuir riacho/lagoa com água');
+  const pondW = map4.getWaterHeight(POND_CENTER[0], POND_CENTER[1], 0);
+  const pondBed = map4.getGroundHeight(POND_CENTER[0], POND_CENTER[1]);
+  assert.ok(pondW !== null && pondW > pondBed + 0.25, 'Riacho sombreado deve ter lâmina de água rasa acima do leito');
+
+  // Escalada nos degraus/blocos de pedra das Ruínas Antigas (Leste)
+  const highRuinStep = map4.climbableRuinsSteps[2]; // bloco escalável das ruínas (~1.34m)
+  const forestPlayer = new CharacterPhysics();
+  forestPlayer.teleport(new THREE.Vector3(highRuinStep.x, highRuinStep.baseY + highRuinStep.h + 0.7, highRuinStep.z), 0);
+  forestPlayer.isGrounded = false;
+  for (let i = 0; i < 80; i++) {
+    forestPlayer.update(1 / 60, { x: 0, y: 0 }, camForward, camRight, false, false, physicsWorld, i / 60);
+  }
+  assert.equal(forestPlayer.isGrounded, true, 'Personagem deve pousar firme nos blocos escaláveis das Ruínas Antigas');
+  assert.ok(
+    forestPlayer.position.y > highRuinStep.baseY + 0.95,
+    `Personagem deve ficar elevado sobre a ruína (y=${forestPlayer.position.y.toFixed(2)}m vs base=${highRuinStep.baseY.toFixed(2)}m)`
+  );
+  console.log(`✓ Trilha em S + Riacho Sombreado + Escalada nas Ruínas Antigas (x=${RUINS_CENTER[0]}m) OK.`);
+
+  // 3. Interação opcional "Tocar o Altar" (Oeste) -> onda de luz dourada + pólen subindo!
+  const altarStand = new THREE.Vector3(
+    ALTAR_CENTER[0] + 1.8,
+    map4.getGroundHeight(ALTAR_CENTER[0] + 1.8, ALTAR_CENTER[1]),
+    ALTAR_CENTER[1]
+  );
+  forestPlayer.teleport(altarStand, -Math.PI / 2);
+  interactions.update(map4.getInteractables(), forestPlayer.position, false, { map: map4 });
+  assert.equal(interactions.activeInteractable?.id, 'ancient_altar', 'Perto do Altar deve ativar interação do Altar');
+  assert.equal(interactions.activeInteractable.getLabel(), 'Tocar o Altar');
+  interactions.update(map4.getInteractables(), forestPlayer.position, true, { map: map4 });
+  assert.equal(map4.altarBlessingCount, 1, 'Tocar o Altar deve disparar bênção solar');
+  assert.ok(map4.altarWaves.length >= 2 && map4.altarPollenBursts.length >= 20, 'Altar deve emitir ondas douradas e pólen subindo');
+  console.log('✓ Clareira circular do Altar Antigo + interação "Tocar o Altar" (onda dourada + pólen) OK.');
+
+  // 4. Fauna Viva Estilizada e Ninhos de Pássaros (sapos, coelhos, felinos, ninhos com ovos, pássaros)
+  const fauna = map4.fauna;
+  assert.ok(fauna, 'ForestFauna deve estar instanciada');
+  assert.ok(fauna.frogs.length >= 4 && fauna.frogs.length <= 6, `Deve haver 4-6 sapos (obtido=${fauna.frogs.length})`);
+  assert.ok(fauna.rabbits.length >= 4 && fauna.rabbits.length <= 5, `Deve haver 4-5 coelhos (obtido=${fauna.rabbits.length})`);
+  assert.equal(fauna.felines.length, 2, 'Deve haver 2 felinos estilizados (1 nas Ruínas e 1 caminhando na mata)');
+  assert.ok(fauna.nests.length >= 3 && fauna.nests.length <= 4, `Deve haver 3-4 ninhos trançados (obtido=${fauna.nests.length})`);
+  assert.ok(fauna.nests[0].eggs.length >= 2, 'Ninhos devem conter pequenos ovos');
+  assert.ok(fauna.perchedBirds.length >= 4 && fauna.flyingBirds.length >= 8, 'Deve haver pássaros pousados nos ninhos e bando voando');
+
+  // 4a. Sapo pula na água com splash quando o jogador chega bem perto!
+  const testFrog = fauna.frogs[0];
+  forestPlayer.teleport(testFrog.group.position.clone().add(new THREE.Vector3(0.8, 0, 0.8)), 0);
+  for (let i = 0; i < 60; i++) {
+    map4.update(1 / 60, 5 + i / 60, forestPlayer);
+  }
+  assert.ok(fauna.frogSplashEvents >= 1, 'Sapo deve pular na água gerando splash quando o jogador chega bem perto');
+
+  // 4b. Coelho fica tranquilo se o jogador andar devagar, mas foge para arbusto se correr perto!
+  const testRabbit = fauna.rabbits[0];
+  forestPlayer.teleport(testRabbit.pos.clone().add(new THREE.Vector3(2.2, 0, 0)), 0);
+  forestPlayer.horizontalSpeed = 1.4; // Andando devagar
+  map4.update(1 / 60, 7.0, forestPlayer);
+  assert.equal(testRabbit.isFleeing, false, 'Coelho deve permanecer tranquilo quando o jogador anda devagar');
+
+  forestPlayer.horizontalSpeed = 6.5; // Correndo perto!
+  map4.update(1 / 60, 7.1, forestPlayer);
+  assert.equal(testRabbit.isFleeing, true, 'Coelho deve fugir suavemente para os arbustos quando o jogador corre perto');
+  console.log(
+    `✓ Fauna viva completa OK (${fauna.frogs.length} sapos c/ splash, ${fauna.rabbits.length} coelhos reativos, ${fauna.felines.length} felinos, ${fauna.nests.length} ninhos c/ ovos e ${fauna.perchedBirds.length + fauna.flyingBirds.length} pássaros).`
+  );
+
+  // 5. Mirante do Precipício + Horizonte Cinematográfico + Corrente Ascendente de Vento (sem cair no vazio!)
+  assert.ok(map4.mountainLayers.length >= 3, 'Horizonte deve possuir montanhas distantes em camadas');
+  assert.ok(map4.cloudSeaMesh, 'Horizonte deve possuir mar de nuvens no vale abaixo do precipício');
+
+  // Jogador corre/pula para o Norte além da borda rochosa do precipício (x = -5 para passar ao lado da porta!)
+  const cliffTestX = -5.5;
+  const cliffEdge = map4.getCliffEdgeZ(cliffTestX);
+  forestPlayer.teleport(new THREE.Vector3(cliffTestX, map4.getGroundHeight(cliffTestX, cliffEdge + 1.5), cliffEdge + 1.5), Math.PI);
+
+  let minRecordedY = Infinity;
+  for (let i = 0; i < 210; i++) {
+    const pushNorth = i < 55 ? { x: 0, y: 1 } : { x: 0, y: 0 };
+    forestPlayer.update(1 / 60, pushNorth, camForward, camRight, i === 5, false, physicsWorld, 10 + i / 60);
+    map4.update(1 / 60, 10 + i / 60, forestPlayer);
+    if (forestPlayer.position.y < minRecordedY) minRecordedY = forestPlayer.position.y;
+  }
+  assert.ok(map4.updraftTriggerCount >= 1, 'Pular além da borda do precipício deve acionar a corrente ascendente de vento');
+  assert.ok(minRecordedY > 0.5, `Jogador nunca pode cair no vazio infinito (minY=${minRecordedY.toFixed(2)}m)`);
+  assert.ok(
+    forestPlayer.position.z > cliffEdge + 1.0 && forestPlayer.position.y >= 5.2,
+    `Corrente de vento deve erguer o jogador de volta ao Mirante (pos=${forestPlayer.position.x.toFixed(1)}, ${forestPlayer.position.y.toFixed(2)}, ${forestPlayer.position.z.toFixed(1)})`
+  );
+  console.log(`✓ Mirante do Precipício + Horizonte (montanhas + mar de nuvens) + Corrente Ascendente de Vento OK (minY=${minRecordedY.toFixed(2)}m).`);
+
+  // 6. Porta Dupla de Cinema: começa fechada bloqueando -> "Abrir portas do cinema" abre as DUAS folhas -> atravessa p/ Map05 e volta!
+  const cinemaDoor = map4.cinemaPortal;
+  assert.equal(cinemaDoor.isOpen, false, 'Porta Dupla de Cinema deve começar fechada');
+  assert.ok(cinemaDoor.leftDoorPivot && cinemaDoor.rightDoorPivot, 'Deve possuir leftDoorPivot e rightDoorPivot');
+  assert.equal(cinemaDoor.doorCollider.enabled, true, 'Colisor da porta dupla fechada deve bloquear passagem');
+
+  const inFrontOfCinema = cinemaDoor.getExitSpawn(2.2);
+  inFrontOfCinema.position.y = map4.getGroundHeight(inFrontOfCinema.position.x, inFrontOfCinema.position.z);
+  forestPlayer.teleport(inFrontOfCinema.position, Math.PI);
+
+  // Tenta caminhar contra a porta fechada -> não pode atravessar!
+  for (let i = 0; i < 60; i++) {
+    forestPlayer.update(1 / 60, { x: 0, y: 1 }, camForward, camRight, false, false, physicsWorld, 14 + i / 60);
+    map4.update(1 / 60, 14 + i / 60, forestPlayer);
+    assert.equal(cinemaDoor.checkCrossing(forestPlayer.prevPosition, forestPlayer.position), null, 'Porta fechada não pode permitir travessia');
+  }
+
+  // Interage com "Abrir portas do cinema"
+  interactions.update(map4.getInteractables(), forestPlayer.position, false, { map: map4 });
+  assert.equal(interactions.activeInteractable?.getLabel(), 'Abrir portas do cinema');
+  interactions.update(map4.getInteractables(), forestPlayer.position, true, { map: map4 });
+
+  for (let i = 0; i < 90; i++) {
+    map4.update(1 / 60, 15 + i / 60, forestPlayer);
+  }
+  assert.equal(cinemaDoor.isOpen, true, 'Porta Dupla de Cinema deve abrir após interação');
+  assert.ok(cinemaDoor.leftDoorPivot.rotation.y > 1.2, 'Folha esquerda deve girar abrindo suavemente');
+  assert.ok(cinemaDoor.rightDoorPivot.rotation.y < -1.2, 'Folha direita deve girar simetricamente no sentido oposto');
+  assert.equal(cinemaDoor.doorCollider.enabled, false, 'Colisor deve liberar a passagem após abrir as duas folhas');
+
+  // Atravessa a Porta Dupla de Cinema rumo ao Mapa 5 (Map05_CinemaPreview)
+  let crossedForestToCinema = null;
+  for (let i = 0; i < 120; i++) {
+    forestPlayer.update(1 / 60, { x: 0, y: 1 }, camForward, camRight, false, false, physicsWorld, 17 + i / 60);
+    const hit = cinemaDoor.checkCrossing(forestPlayer.prevPosition, forestPlayer.position);
+    if (hit) {
+      crossedForestToCinema = hit;
+      break;
+    }
+  }
+  assert.ok(crossedForestToCinema && crossedForestToCinema.portal.targetMapId === 'cinema', 'Deve atravessar a Porta Dupla para o Cinema');
   map4.dispose(scene);
-  console.log('✓ Portal final de pedras embutido na parede -> Preview da Floresta Densa (ida e volta) OK.');
+
+  // Valida chegada no Map05_CinemaPreview e travessia de volta ao Mirante da Floresta
+  const map5 = createMapById('cinema');
+  assert.ok(map5 instanceof Map05_CinemaPreview, 'Destino cinema deve carregar Map05_CinemaPreview');
+  map5.build(scene);
+  map5.registerPhysics(physicsWorld);
+  const cinemaSpawn = map5.getSpawnPoint('from-forest');
+  forestPlayer.teleport(cinemaSpawn.position, cinemaSpawn.facingYaw);
+
+  const southBack = new THREE.Vector3(0, 0, 1);
+  let crossedCinemaToForest = null;
+  for (let i = 0; i < 150; i++) {
+    forestPlayer.update(1 / 60, { x: 0, y: 1 }, southBack, camRight, false, false, physicsWorld, 20 + i / 60);
+    const hit = map5.returnPortal.checkCrossing(forestPlayer.prevPosition, forestPlayer.position);
+    if (hit) {
+      crossedCinemaToForest = hit;
+      break;
+    }
+  }
+  assert.ok(
+    crossedCinemaToForest &&
+      crossedCinemaToForest.portal.targetMapId === 'dense-forest' &&
+      crossedCinemaToForest.portal.targetSpawnId === 'from-cinema',
+    'Portal do Cinema Preview deve retornar ao Mirante da Floresta (from-cinema)'
+  );
+  map5.dispose(scene);
+
+  const map4Return = createMapById('dense-forest');
+  map4Return.build(scene);
+  const returnMiranteSpawn = map4Return.getSpawnPoint('from-cinema');
+  assert.ok(returnMiranteSpawn.position.z < -56 && returnMiranteSpawn.position.y > 5.2, 'Spawn from-cinema deve posicionar o jogador em segurança no Mirante Norte');
+  map4Return.dispose(scene);
+  console.log('✓ Porta Dupla de Cinema na beira do precipício (duas folhas simétricas) -> Cinema Preview (ida e volta) OK.');
 }
 
 checkNoBoxGeometryInSource();
 testStage1AndStage2Refined();
-console.log('\nTodos os testes das Etapas 1, 2 e 3 (Caverna Escura) passaram com sucesso!');
+console.log('\nTodos os testes das Etapas 1, 2, 3 e 4 (Floresta Densa + Porta Dupla de Cinema) passaram com sucesso!');

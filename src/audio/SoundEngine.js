@@ -15,10 +15,13 @@ export class SoundEngine {
     this.initialized = false;
     this.currentAmbience = 'none';
     this.ambientNodes = [];
+    this._forestIntervals = [];
     this.torchEquipped = false;
     this.torchCrackleGain = null;
     this._torchNodes = [];
     this._lastDripTime = 0;
+    this._lastCroakTime = 0;
+    this._lastUpdraftTime = 0;
   }
 
   unlock() {
@@ -117,6 +120,10 @@ export class SoundEngine {
       }
     });
     this.ambientNodes = [];
+    if (this._forestIntervals && this._forestIntervals.length > 0) {
+      this._forestIntervals.forEach((id) => clearTimeout(id));
+      this._forestIntervals = [];
+    }
 
     if (type === 'white-room') {
       const notes = [196.0, 293.66, 392.0, 493.88];
@@ -222,6 +229,117 @@ export class SoundEngine {
       subOsc.start();
 
       this.ambientNodes.push(air, filter, airGain, subOsc, subGain);
+    } else if (type === 'dense-forest') {
+      // 1. Brisa suave em duas camadas atravessando a folhagem densa (copa alta + samambaias baixas)
+      const bufferSize = this.ctx.sampleRate * 4;
+      const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      let b0 = 0;
+      let b1 = 0;
+      for (let i = 0; i < bufferSize; i++) {
+        const w = Math.random() * 2 - 1;
+        b0 = 0.986 * b0 + w * 0.024;
+        b1 = 0.945 * b1 + w * 0.036;
+        data[i] = (b0 + b1) * 0.72;
+      }
+
+      const canopyWind = this.ctx.createBufferSource();
+      canopyWind.buffer = buffer;
+      canopyWind.loop = true;
+
+      const canopyFilter = this.ctx.createBiquadFilter();
+      canopyFilter.type = 'bandpass';
+      canopyFilter.frequency.value = 480;
+      canopyFilter.Q.value = 0.65;
+
+      const breezeLfo = this.ctx.createOscillator();
+      breezeLfo.type = 'sine';
+      breezeLfo.frequency.value = 0.11;
+      const breezeDepth = this.ctx.createGain();
+      breezeDepth.gain.value = 180;
+      breezeLfo.connect(breezeDepth);
+      breezeDepth.connect(canopyFilter.frequency);
+
+      const canopyGain = this.ctx.createGain();
+      canopyGain.gain.value = 0.13;
+
+      canopyWind.connect(canopyFilter);
+      canopyFilter.connect(canopyGain);
+      canopyGain.connect(this.ambientGain);
+
+      // Farfalhar agudo sutil de folhas ao vento
+      const leafRustle = this.ctx.createBufferSource();
+      leafRustle.buffer = buffer;
+      leafRustle.loop = true;
+      leafRustle.playbackRate.value = 1.35;
+
+      const leafFilter = this.ctx.createBiquadFilter();
+      leafFilter.type = 'highpass';
+      leafFilter.frequency.value = 1850;
+
+      const leafGain = this.ctx.createGain();
+      leafGain.gain.value = 0.026;
+      const leafLfo = this.ctx.createOscillator();
+      leafLfo.type = 'sine';
+      leafLfo.frequency.value = 0.19;
+      const leafLfoGain = this.ctx.createGain();
+      leafLfoGain.gain.value = 0.016;
+      leafLfo.connect(leafLfoGain);
+      leafLfoGain.connect(leafGain.gain);
+
+      leafRustle.connect(leafFilter);
+      leafFilter.connect(leafGain);
+      leafGain.connect(this.ambientGain);
+
+      canopyWind.start();
+      breezeLfo.start();
+      leafRustle.start();
+      leafLfo.start();
+      this.ambientNodes.push(
+        canopyWind,
+        canopyFilter,
+        breezeLfo,
+        breezeDepth,
+        canopyGain,
+        leafRustle,
+        leafFilter,
+        leafGain,
+        leafLfo,
+        leafLfoGain
+      );
+
+      // 2. Cantos variados e melódicos de pássaros + farfalhar esparso em intervalos naturais com estéreo
+      const scheduleNextBird = () => {
+        if (this.currentAmbience !== 'dense-forest' || !this.ctx) return;
+        const delayMs = 1700 + Math.random() * 2600;
+        const tid = setTimeout(() => {
+          if (this.currentAmbience !== 'dense-forest') return;
+          if (!this.muted) {
+            const pan = (Math.random() * 2 - 1) * 0.82;
+            const distGain = 0.28 + Math.random() * 0.55;
+            this.playBirdCall(pan, distGain);
+            if (Math.random() < 0.34) {
+              this._playFoliageRustle((Math.random() * 2 - 1) * 0.75, 0.35);
+            }
+          }
+          scheduleNextBird();
+        }, delayMs);
+        this._forestIntervals.push(tid);
+      };
+      scheduleNextBird();
+    } else if (type === 'cinema-preview') {
+      // Sala escura acolhedora de cinema: acorde aveludado super suave + sussurro distante de projetor
+      [130.81, 196.0, 246.94].forEach((freq, idx) => {
+        const osc = this.ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        const g = this.ctx.createGain();
+        g.gain.value = idx === 0 ? 0.042 : 0.022;
+        osc.connect(g);
+        g.connect(this.ambientGain);
+        osc.start();
+        this.ambientNodes.push(osc, g);
+      });
     } else if (type === 'forest-preview') {
       // Brisa suave entre folhas da clareira de preview da Floresta Densa
       const bufferSize = this.ctx.sampleRate * 3;
@@ -268,6 +386,62 @@ export class SoundEngine {
 
     if (surface === 'water') {
       this.playWaterSplash(intensity * 0.55);
+      return;
+    }
+
+    if (surface === 'forest') {
+      // Passo orgânico em terra batida + estalido macio de folhas secas
+      const thudOsc = this.ctx.createOscillator();
+      const thudGain = this.ctx.createGain();
+      thudOsc.type = 'sine';
+      thudOsc.frequency.setValueAtTime(132 + Math.random() * 24, now);
+      thudOsc.frequency.exponentialRampToValueAtTime(48, now + 0.065);
+      thudGain.gain.setValueAtTime(0.052 * intensity, now);
+      thudGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.072);
+      thudOsc.connect(thudGain);
+      thudGain.connect(this.masterGain);
+      thudOsc.start(now);
+      thudOsc.stop(now + 0.076);
+
+      // Textura crocante delicada de folhas secas sob os pés
+      const dur = 0.085;
+      const len = Math.floor(this.ctx.sampleRate * dur);
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const ch = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        const t = i / len;
+        const grainBurst = Math.random() < 0.38 ? 1.0 : 0.25;
+        ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - t, 1.35) * grainBurst;
+      }
+      const leafSrc = this.ctx.createBufferSource();
+      leafSrc.buffer = buf;
+      const leafFlt = this.ctx.createBiquadFilter();
+      leafFlt.type = 'bandpass';
+      leafFlt.frequency.value = 2100 + Math.random() * 750;
+      leafFlt.Q.value = 1.15;
+      const leafGain = this.ctx.createGain();
+      leafGain.gain.setValueAtTime(0.058 * intensity, now);
+      leafGain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+      leafSrc.connect(leafFlt);
+      leafFlt.connect(leafGain);
+      leafGain.connect(this.masterGain);
+      leafSrc.start(now);
+      return;
+    }
+
+    if (surface === 'carpet') {
+      // Passo abafado e aveludado em tapete de cinema
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(104 + Math.random() * 16, now);
+      osc.frequency.exponentialRampToValueAtTime(42, now + 0.06);
+      gain.gain.setValueAtTime(0.034 * intensity, now);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.068);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.072);
       return;
     }
 
@@ -665,6 +839,294 @@ export class SoundEngine {
       gain.connect(this.masterGain);
       osc.start(now + idx * 0.045);
       osc.stop(now + idx * 0.045 + 1.65);
+    });
+  }
+
+  _connectStereo(node, pan = 0, dest = this.masterGain) {
+    if (!this.ctx || !dest) return;
+    if (typeof this.ctx.createStereoPanner === 'function') {
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.value = Math.max(-1, Math.min(1, pan));
+      node.connect(panner);
+      panner.connect(dest);
+    } else {
+      node.connect(dest);
+    }
+  }
+
+  _playFoliageRustle(pan = 0, intensity = 0.4) {
+    if (!this.initialized || this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const dur = 0.32;
+    const len = Math.floor(this.ctx.sampleRate * dur);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const t = i / len;
+      ch[i] = (Math.random() * 2 - 1) * Math.sin(t * Math.PI);
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const flt = this.ctx.createBiquadFilter();
+    flt.type = 'bandpass';
+    flt.frequency.value = 2400 + Math.random() * 600;
+    flt.Q.value = 1.2;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.026 * intensity, now);
+    g.gain.exponentialRampToValueAtTime(0.0006, now + dur);
+    src.connect(flt);
+    flt.connect(g);
+    this._connectStereo(g, pan, this.ambientGain || this.masterGain);
+    src.start(now);
+  }
+
+  /**
+   * Canto melódico variado de pássaros silvestres (trinados suaves com variação de altura e estéreo).
+   */
+  playBirdCall(pan = 0, proximity01 = 0.65) {
+    if (!this.initialized || this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const vol = Math.max(0.08, Math.min(1, proximity01)) * 0.048;
+
+    // Escolhe entre 3 padrões melódicos naturais (sabiá, uirapuru cristalino ou trinado duplo)
+    const motifType = Math.floor(Math.random() * 3);
+    const baseHz = 1580 + Math.random() * 980;
+    const notes =
+      motifType === 0
+        ? [
+            { dt: 0.0, f0: baseHz, f1: baseHz * 1.26, dur: 0.09 },
+            { dt: 0.11, f0: baseHz * 1.18, f1: baseHz * 1.48, dur: 0.11 },
+            { dt: 0.25, f0: baseHz * 1.42, f1: baseHz * 1.12, dur: 0.15 },
+          ]
+        : motifType === 1
+          ? [
+              { dt: 0.0, f0: baseHz * 1.1, f1: baseHz * 1.35, dur: 0.07 },
+              { dt: 0.085, f0: baseHz * 1.35, f1: baseHz * 1.05, dur: 0.07 },
+              { dt: 0.17, f0: baseHz * 1.25, f1: baseHz * 1.58, dur: 0.08 },
+              { dt: 0.27, f0: baseHz * 1.5, f1: baseHz * 1.32, dur: 0.14 },
+            ]
+          : [
+              { dt: 0.0, f0: baseHz * 1.3, f1: baseHz * 0.94, dur: 0.12 },
+              { dt: 0.15, f0: baseHz * 1.02, f1: baseHz * 1.38, dur: 0.16 },
+            ];
+
+    const outBus = this.ctx.createGain();
+    outBus.gain.value = 1.0;
+    this._connectStereo(outBus, pan, this.masterGain);
+
+    notes.forEach((n) => {
+      const t0 = now + n.dt;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(n.f0, t0);
+      osc.frequency.exponentialRampToValueAtTime(n.f1, t0 + n.dur);
+      g.gain.setValueAtTime(0.0005, t0);
+      g.gain.linearRampToValueAtTime(vol, t0 + n.dur * 0.24);
+      g.gain.exponentialRampToValueAtTime(0.0004, t0 + n.dur);
+      osc.connect(g);
+      g.connect(outBus);
+      osc.start(t0);
+      osc.stop(t0 + n.dur + 0.015);
+    });
+  }
+
+  /**
+   * Coaxar sutil e orgânico de sapo quando próximo ao riacho/lagoa.
+   */
+  playFrogCroak(pan = 0, proximity01 = 0.55) {
+    if (!this.initialized || this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (now - this._lastCroakTime < 0.75) return;
+    this._lastCroakTime = now;
+
+    const p = Math.max(0.08, Math.min(1, proximity01));
+    const baseFreq = 195 + Math.random() * 55;
+
+    [0, 0.18].forEach((offset, idx) => {
+      const t0 = now + offset;
+      const dur = idx === 0 ? 0.12 : 0.15;
+
+      const carrier = this.ctx.createOscillator();
+      carrier.type = 'sawtooth';
+      carrier.frequency.setValueAtTime(baseFreq * (idx === 0 ? 0.94 : 1.04), t0);
+      carrier.frequency.exponentialRampToValueAtTime(baseFreq * 1.24, t0 + dur * 0.75);
+
+      // Modulação rápida de papo ("ribbit")
+      const mod = this.ctx.createOscillator();
+      mod.type = 'sine';
+      mod.frequency.value = 34;
+      const modGain = this.ctx.createGain();
+      modGain.gain.value = 0.018 * p;
+
+      const flt = this.ctx.createBiquadFilter();
+      flt.type = 'bandpass';
+      flt.frequency.value = 460;
+      flt.Q.value = 3.2;
+
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0005, t0);
+      g.gain.linearRampToValueAtTime(0.026 * p, t0 + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.0005, t0 + dur);
+
+      mod.connect(modGain);
+      modGain.connect(g.gain);
+      carrier.connect(flt);
+      flt.connect(g);
+      this._connectStereo(g, pan, this.masterGain);
+
+      carrier.start(t0);
+      mod.start(t0);
+      carrier.stop(t0 + dur + 0.01);
+      mod.stop(t0 + dur + 0.01);
+    });
+  }
+
+  /**
+   * Acorde harmônico luminoso estilo Sky ao tocar o Altar Antigo da Floresta.
+   */
+  playAltarResonance() {
+    if (!this.initialized || this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Acorde aberto em Sol Maior com 9ª adicionada (G4, B4, D5, A5, D6)
+    const notes = [392.0, 493.88, 587.33, 880.0, 1174.66];
+    notes.forEach((freq, idx) => {
+      const t0 = now + idx * 0.065;
+      const osc = this.ctx.createOscillator();
+      const sub = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq * 0.996, t0);
+      osc.frequency.exponentialRampToValueAtTime(freq, t0 + 0.28);
+
+      sub.type = 'triangle';
+      sub.frequency.value = freq * 0.5;
+
+      const subG = this.ctx.createGain();
+      subG.gain.value = 0.25;
+
+      g.gain.setValueAtTime(0.0004, t0);
+      g.gain.linearRampToValueAtTime(0.068 / (idx * 0.28 + 1), t0 + 0.14);
+      g.gain.exponentialRampToValueAtTime(0.0005, t0 + 2.35);
+
+      osc.connect(g);
+      sub.connect(subG);
+      subG.connect(g);
+      g.connect(this.masterGain);
+
+      osc.start(t0);
+      sub.start(t0);
+      osc.stop(t0 + 2.4);
+      sub.stop(t0 + 2.4);
+    });
+  }
+
+  /**
+   * Abertura pesada das portas duplas acolchoadas de cinema + acorde cinematográfico quente.
+   */
+  playCinemaDoorsOpen() {
+    if (!this.initialized || this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+
+    // 1. Destravamento metálico das barras/dobradiças duplas ("clack-thump")
+    const latch = this.ctx.createOscillator();
+    const lg = this.ctx.createGain();
+    latch.type = 'triangle';
+    latch.frequency.setValueAtTime(185, now);
+    latch.frequency.exponentialRampToValueAtTime(64, now + 0.11);
+    lg.gain.setValueAtTime(0.095, now);
+    lg.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    latch.connect(lg);
+    lg.connect(this.masterGain);
+    latch.start(now);
+    latch.stop(now + 0.13);
+
+    // 2. Sopro hidráulico suave das duas folhas pesadas abrindo
+    const dur = 0.62;
+    const len = Math.floor(this.ctx.sampleRate * dur);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const t = i / len;
+      ch[i] = (Math.random() * 2 - 1) * Math.sin(t * Math.PI);
+    }
+    const airSrc = this.ctx.createBufferSource();
+    airSrc.buffer = buf;
+    const airFlt = this.ctx.createBiquadFilter();
+    airFlt.type = 'lowpass';
+    airFlt.frequency.setValueAtTime(240, now + 0.05);
+    airFlt.frequency.exponentialRampToValueAtTime(520, now + 0.35);
+    const airG = this.ctx.createGain();
+    airG.gain.setValueAtTime(0.055, now + 0.05);
+    airG.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+    airSrc.connect(airFlt);
+    airFlt.connect(airG);
+    airG.connect(this.masterGain);
+    airSrc.start(now + 0.05);
+
+    // 3. Toque cinematográfico aveludado e nostálgico (Fmaj7 quente)
+    [174.61, 261.63, 329.63, 440.0, 523.25].forEach((freq, idx) => {
+      const t0 = now + 0.14 + idx * 0.055;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = idx < 2 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq * 0.992, t0);
+      osc.frequency.exponentialRampToValueAtTime(freq, t0 + 0.25);
+      g.gain.setValueAtTime(0.0004, t0);
+      g.gain.linearRampToValueAtTime(0.052 / (idx * 0.22 + 1), t0 + 0.18);
+      g.gain.exponentialRampToValueAtTime(0.0006, t0 + 1.75);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 1.8);
+    });
+  }
+
+  /**
+   * Sopro ascendente etéreo quando o vento do precipício ergue o jogador de volta ao mirante.
+   */
+  playWindUpdraft() {
+    if (!this.initialized || this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (now - this._lastUpdraftTime < 1.1) return;
+    this._lastUpdraftTime = now;
+
+    const dur = 0.85;
+    const len = Math.floor(this.ctx.sampleRate * dur);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const t = i / len;
+      ch[i] = (Math.random() * 2 - 1) * Math.sin(t * Math.PI);
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const flt = this.ctx.createBiquadFilter();
+    flt.type = 'bandpass';
+    flt.frequency.setValueAtTime(320, now);
+    flt.frequency.exponentialRampToValueAtTime(1050, now + dur * 0.75);
+    flt.Q.value = 1.4;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.075, now);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+    src.connect(flt);
+    flt.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+
+    [587.33, 880.0].forEach((f, idx) => {
+      const osc = this.ctx.createOscillator();
+      const og = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f * 0.92, now + idx * 0.08);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.06, now + 0.55);
+      og.gain.setValueAtTime(0.026, now + idx * 0.08);
+      og.gain.exponentialRampToValueAtTime(0.0005, now + 0.65);
+      osc.connect(og);
+      og.connect(this.masterGain);
+      osc.start(now + idx * 0.08);
+      osc.stop(now + 0.7);
     });
   }
 }

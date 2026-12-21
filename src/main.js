@@ -88,7 +88,9 @@ function bootstrap() {
                 ? 'Abrir'
                 : item.icon === 'torch'
                   ? 'Pegar'
-                  : 'Usar';
+                  : item.icon === 'altar'
+                    ? 'Tocar'
+                    : 'Usar';
         interactHintEl.textContent = `${item.label}  •  [E]`;
         interactHintEl.classList.add('visible');
       } else {

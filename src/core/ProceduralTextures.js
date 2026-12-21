@@ -329,3 +329,125 @@ export function createCaveRockTextures(repeatX = 1, repeatY = 1) {
     bumpMap: finalizeRepeatTexture(bumpCanvas, repeatX, repeatY, false),
   };
 }
+
+/**
+ * Textura procedural de chão de floresta (húmus rico, musgo suave, micro-gravetos e folhas secas)
+ * desenhada em tons neutros-claros para multiplicar perfeitamente com vertex colors (trilha vs musgo vs rocha).
+ */
+export function createForestGroundTextures(repeatX = 18, repeatY = 18) {
+  const canvas = createCanvas(256, 256);
+  const bumpCanvas = createCanvas(256, 256);
+  if (!canvas || !bumpCanvas) return { map: null, bumpMap: null };
+
+  const ctx = canvas.getContext('2d');
+  const bCtx = bumpCanvas.getContext('2d');
+  const img = ctx.createImageData(256, 256);
+  const bImg = bCtx.createImageData(256, 256);
+
+  for (let y = 0; y < 256; y++) {
+    for (let x = 0; x < 256; x++) {
+      const u = (x / 256) * Math.PI * 2;
+      const v = (y / 256) * Math.PI * 2;
+
+      const clump = Math.sin(u * 4 + Math.cos(v * 3) * 1.2) * 0.5 + 0.5;
+      const fine = Math.cos(u * 9 - Math.sin(v * 8) * 0.9) * 0.5 + 0.5;
+      const grain = Math.abs((Math.sin(x * 15.73 + y * 81.19) * 43758.5453) % 1);
+      const litter = Math.pow(Math.abs(Math.sin(u * 7 + v * 5 + grain * 1.4)), 2.2);
+
+      const shade = 192 + clump * 32 + fine * 18 + (grain - 0.5) * 26;
+      const idx = (y * 256 + x) * 4;
+      img.data[idx] = Math.min(255, Math.max(135, Math.floor(shade + litter * 18)));
+      img.data[idx + 1] = Math.min(255, Math.max(135, Math.floor(shade + clump * 8)));
+      img.data[idx + 2] = Math.min(255, Math.max(125, Math.floor(shade - 10 - litter * 12)));
+      img.data[idx + 3] = 255;
+
+      const bump = Math.min(255, Math.max(0, Math.floor(68 + clump * 88 + fine * 52 + litter * 45)));
+      bImg.data[idx] = bump;
+      bImg.data[idx + 1] = bump;
+      bImg.data[idx + 2] = bump;
+      bImg.data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  bCtx.putImageData(bImg, 0, 0);
+
+  // Pequenas silhuetas sutis de folhas caídas e gravetos sobre o húmus
+  for (let i = 0; i < 65; i++) {
+    const lx = (i * 53) % 256;
+    const ly = (i * 97) % 256;
+    const ang = (i * 1.37) % (Math.PI * 2);
+    ctx.save();
+    ctx.translate(lx, ly);
+    ctx.rotate(ang);
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(168, 128, 76, 0.22)' : 'rgba(92, 118, 68, 0.18)';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 5 + (i % 4), 2.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  return {
+    map: finalizeRepeatTexture(canvas, repeatX, repeatY, true),
+    bumpMap: finalizeRepeatTexture(bumpCanvas, repeatX, repeatY, false),
+  };
+}
+
+/**
+ * Casca de árvore escura de floresta fechada com sulcos longitudinais profundos e manchas de musgo/líquen.
+ */
+export function createTreeBarkTextures(repeatX = 2, repeatY = 4) {
+  const canvas = createCanvas(128, 256);
+  const bumpCanvas = createCanvas(128, 256);
+  if (!canvas || !bumpCanvas) return { map: null, bumpMap: null };
+
+  const ctx = canvas.getContext('2d');
+  const bCtx = bumpCanvas.getContext('2d');
+  const img = ctx.createImageData(128, 256);
+  const bImg = bCtx.createImageData(128, 256);
+
+  for (let y = 0; y < 256; y++) {
+    for (let x = 0; x < 128; x++) {
+      const u = (x / 128) * Math.PI * 2;
+      const v = (y / 256) * Math.PI * 2;
+
+      const furrow = Math.sin(u * 11 + Math.sin(v * 3) * 1.1) * 0.5 + 0.5;
+      const plate = Math.cos(u * 5 - Math.cos(v * 6) * 0.7) * 0.5 + 0.5;
+      const grain = Math.abs((Math.sin(x * 23.17 + y * 41.89) * 43758.5453) % 1);
+
+      // Manchas orgânicas de musgo verde-esmeralda mais intensas na base e nos sulcos
+      const mossPatch = Math.max(
+        0,
+        Math.sin(u * 2.0 + 0.8) * Math.cos(v * 2.0 - 0.4) + (1 - y / 256) * 0.35 - 0.28
+      );
+      const mossMix = Math.min(0.68, mossPatch * 0.95);
+
+      const barkVal = furrow * 0.52 + plate * 0.3 + grain * 0.18;
+      const rBark = 68 + barkVal * 66;
+      const gBark = 50 + barkVal * 50;
+      const bBark = 36 + barkVal * 36;
+
+      const rMoss = 56 + barkVal * 52;
+      const gMoss = 104 + barkVal * 72;
+      const bMoss = 48 + barkVal * 38;
+
+      const idx = (y * 128 + x) * 4;
+      img.data[idx] = Math.min(255, Math.floor(rBark * (1 - mossMix) + rMoss * mossMix));
+      img.data[idx + 1] = Math.min(255, Math.floor(gBark * (1 - mossMix) + gMoss * mossMix));
+      img.data[idx + 2] = Math.min(255, Math.floor(bBark * (1 - mossMix) + bMoss * mossMix));
+      img.data[idx + 3] = 255;
+
+      const bump = Math.min(255, Math.max(0, Math.floor(28 + barkVal * 212)));
+      bImg.data[idx] = bump;
+      bImg.data[idx + 1] = bump;
+      bImg.data[idx + 2] = bump;
+      bImg.data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  bCtx.putImageData(bImg, 0, 0);
+
+  return {
+    map: finalizeRepeatTexture(canvas, repeatX, repeatY, true),
+    bumpMap: finalizeRepeatTexture(bumpCanvas, repeatX, repeatY, false),
+  };
+}

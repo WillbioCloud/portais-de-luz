@@ -97,6 +97,47 @@ function createBeveledTimberGeometry(width, height, depth, radius = 0.018, bevel
 }
 
 /**
+ * Cria uma folha de porta chanfrada com recorte circular real de vigia (porthole)
+ * via ExtrudeGeometry + Shape.holes (zero BoxGeometry!).
+ */
+function createCinemaDoorLeafGeometry(width, height, depth, holeOffsetX, holeOffsetY, holeRadius) {
+  const bevel = 0.009;
+  const radius = 0.012;
+  const hw = Math.max(0.04, width * 0.5 - bevel);
+  const hh = Math.max(0.04, height * 0.5 - bevel);
+  const r = Math.min(radius, hw * 0.4, hh * 0.4);
+
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw + r, -hh);
+  shape.lineTo(hw - r, -hh);
+  shape.quadraticCurveTo(hw, -hh, hw, -hh + r);
+  shape.lineTo(hw, hh - r);
+  shape.quadraticCurveTo(hw, hh, hw - r, hh);
+  shape.lineTo(-hw + r, hh);
+  shape.quadraticCurveTo(-hw, hh, -hw, hh - r);
+  shape.lineTo(-hw, -hh + r);
+  shape.quadraticCurveTo(-hw, -hh, -hw + r, -hh);
+
+  if (holeRadius > 0.02) {
+    const hole = new THREE.Path();
+    hole.absarc(holeOffsetX, holeOffsetY, holeRadius, 0, Math.PI * 2, true);
+    shape.holes.push(hole);
+  }
+
+  const innerDepth = Math.max(0.01, depth - bevel * 2);
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: innerDepth,
+    bevelEnabled: true,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments: 3,
+    curveSegments: 24,
+  });
+  geo.translate(0, 0, -innerDepth * 0.5);
+  return geo;
+}
+
+/**
  * Portal do mundo Portais de Luz (zero BoxGeometry!).
  * Suporta duas arquiteturas:
  * - 'arch' (padrão): Arco esculpido etéreo (Sala Branca / Caverna)
@@ -112,6 +153,7 @@ export class Portal {
     this.variant = config.variant || 'arch';
     this.isWoodHouse = this.variant === 'wood-house';
     this.isStoneWall = this.variant === 'stone-wall';
+    this.isCinemaDoubleDoor = this.variant === 'cinema-double-door';
 
     this.hasDoor = Boolean(config.hasDoor);
     this.staticOpenDoor = Boolean(config.staticOpenDoor) && !this.hasDoor;
@@ -120,10 +162,15 @@ export class Portal {
     // Estado da porta articulada (quando hasDoor = true)
     this.doorTargetOpen = this.isOpen;
     this.doorAngle = this.isOpen ? -1.86 : 0;
+    this.leftDoorAngle = this.isOpen ? 1.62 : 0;
+    this.rightDoorAngle = this.isOpen ? -1.62 : 0;
     this.doorOpenProgress = this.isOpen ? 1 : 0;
     this.doorPivot = null;
+    this.leftDoorPivot = null;
+    this.rightDoorPivot = null;
+    this.portholeMaterials = [];
     this.doorCollider = null;
-    this.doorLabel = config.doorLabel || 'Abrir porta do portal';
+    this.doorLabel = config.doorLabel || (this.isCinemaDoubleDoor ? 'Abrir portas do cinema' : 'Abrir porta do portal');
 
     // Dimensões da abertura por variante arquitetônica
     if (this.isWoodHouse) {
@@ -137,6 +184,17 @@ export class Portal {
       this.step2RadiusX = 1.22;
       this.step2RadiusZ = 0.54;
       this.step2Height = 0.12;
+    } else if (this.isCinemaDoubleDoor) {
+      this.openHalfWidth = config.openHalfWidth || 1.16;
+      this.sideHeight = config.sideHeight || 2.68;
+      this.archRadius = 0;
+      this.totalOpenHeight = this.sideHeight;
+      this.step1RadiusX = 1.66;
+      this.step1RadiusZ = 0.72;
+      this.step1Height = 0.035;
+      this.step2RadiusX = 1.38;
+      this.step2RadiusZ = 0.42;
+      this.step2Height = 0.07;
     } else if (this.isStoneWall) {
       this.openHalfWidth = config.openHalfWidth || 1.22;
       this.sideHeight = config.sideHeight || 2.25;
@@ -180,7 +238,7 @@ export class Portal {
     this.veilUniforms = {
       uTime: { value: 0 },
       uProximity: { value: 0 },
-      uOpenFactor: { value: this.isOpen ? 1.0 : 0.22 },
+      uOpenFactor: { value: this.isOpen ? 1.0 : this.isCinemaDoubleDoor ? 0.34 : 0.22 },
       uColorA: { value: this.colorPrimary },
       uColorB: { value: this.colorSecondary },
       uColorRim: { value: this.colorRim },
@@ -190,7 +248,7 @@ export class Portal {
       uTime: { value: 0 },
       uPixelRatio: { value: typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1 },
       uColor: { value: this.colorSecondary.clone() },
-      uOpacity: { value: this.isWoodHouse ? 0.58 : 0.78 },
+      uOpacity: { value: this.isWoodHouse || this.isCinemaDoubleDoor ? 0.58 : 0.78 },
     };
 
     this.proximity = 0;
@@ -203,6 +261,12 @@ export class Portal {
       this._buildPortalVeil();
       if (this.hasDoor || this.staticOpenDoor) {
         this._buildWoodenHouseDoor();
+      }
+    } else if (this.isCinemaDoubleDoor) {
+      this._buildCinemaDoubleDoorway();
+      this._buildPortalVeil();
+      if (this.hasDoor || this.staticOpenDoor) {
+        this._buildCinemaDoubleDoors();
       }
     } else if (this.isStoneWall) {
       this._buildStoneWallEmbeddedDoorway();
@@ -442,6 +506,239 @@ export class Portal {
     });
 
     this.doorPivot.rotation.y = this.staticOpenDoor ? -1.72 : this.doorAngle;
+  }
+
+  /**
+   * Batente preto fosco imponente de pé sozinho na beira do precipício (sem paredes ao redor, zero BoxGeometry!).
+   */
+  _buildCinemaDoubleDoorway() {
+    const matteBlackFrameMat = new THREE.MeshStandardMaterial({
+      color: '#16181d',
+      roughness: 0.72,
+      metalness: 0.22,
+    });
+
+    const darkTrimMat = new THREE.MeshStandardMaterial({
+      color: '#20232a',
+      roughness: 0.58,
+      metalness: 0.30,
+    });
+
+    const sillSlateMat = new THREE.MeshStandardMaterial({
+      color: '#2c3038',
+      roughness: 0.82,
+      metalness: 0.18,
+    });
+
+    const brushedSteelMat = new THREE.MeshStandardMaterial({
+      color: '#cfd5dd',
+      roughness: 0.28,
+      metalness: 0.84,
+    });
+    this._cinemaSteelMat = brushedSteelMat;
+    this._cinemaDoorBlackMat = new THREE.MeshStandardMaterial({
+      color: '#14161a',
+      roughness: 0.68,
+      metalness: 0.16,
+    });
+
+    // 1. Soleira discreta de ardósia escura + friso metálico sob a porta (ancorando o batente na rocha do penhasco)
+    const basePadGeo = createBeveledTimberGeometry(
+      this.step1RadiusX * 1.82,
+      this.step1RadiusZ * 1.55,
+      this.step1Height + 0.03,
+      0.1,
+      0.012
+    );
+    basePadGeo.rotateX(-Math.PI / 2);
+    const basePad = new THREE.Mesh(basePadGeo, sillSlateMat);
+    basePad.position.y = this.step1Height * 0.5;
+    basePad.castShadow = true;
+    basePad.receiveShadow = true;
+    this.group.add(basePad);
+
+    const metalThresholdGeo = createBeveledTimberGeometry(
+      this.openHalfWidth * 2 + 0.36,
+      0.32,
+      0.036,
+      0.02,
+      0.007
+    );
+    metalThresholdGeo.rotateX(-Math.PI / 2);
+    const metalThreshold = new THREE.Mesh(metalThresholdGeo, brushedSteelMat);
+    metalThreshold.position.y = this.step2Height - 0.01;
+    metalThreshold.receiveShadow = true;
+    this.group.add(metalThreshold);
+
+    // 2. Batentes verticais pretos foscos (jambs) + guarnições retas minimalistas de cinema (sem paredes ao redor!)
+    const jambW = 0.145;
+    const jambDepth = 0.22;
+    const jambH = this.sideHeight + 0.05;
+    const jambX = this.openHalfWidth + jambW * 0.5;
+    const baseY = this.step2Height;
+
+    const jambGeo = createBeveledTimberGeometry(jambW, jambH, jambDepth, 0.012, 0.008);
+    const casingGeo = createBeveledTimberGeometry(0.11, jambH + 0.09, 0.028, 0.008, 0.006);
+
+    [-jambX, jambX].forEach((px) => {
+      const jamb = new THREE.Mesh(jambGeo, matteBlackFrameMat);
+      jamb.position.set(px, baseY + jambH * 0.5, 0);
+      jamb.castShadow = true;
+      jamb.receiveShadow = true;
+      this.group.add(jamb);
+
+      [-1, 1].forEach((zSign) => {
+        const casing = new THREE.Mesh(casingGeo, darkTrimMat);
+        casing.position.set(
+          px + Math.sign(px) * 0.016,
+          baseY + (jambH + 0.09) * 0.5,
+          zSign * (jambDepth * 0.5 + 0.012)
+        );
+        casing.castShadow = true;
+        casing.receiveShadow = true;
+        this.group.add(casing);
+      });
+    });
+
+    // 3. Verga superior preta fosca (header reto fiel à referência image-4.png)
+    const headerW = (this.openHalfWidth + jambW) * 2 + 0.04;
+    const headerH = 0.155;
+    const headerY = baseY + this.sideHeight + headerH * 0.5;
+
+    const headerGeo = createBeveledTimberGeometry(headerW, headerH, jambDepth + 0.015, 0.012, 0.008);
+    const headerMesh = new THREE.Mesh(headerGeo, matteBlackFrameMat);
+    headerMesh.position.set(0, headerY, 0);
+    headerMesh.castShadow = true;
+    headerMesh.receiveShadow = true;
+    this.group.add(headerMesh);
+
+    const topCasingGeo = createBeveledTimberGeometry(headerW + 0.07, 0.115, 0.03, 0.008, 0.006);
+    [-1, 1].forEach((zSign) => {
+      const topCasing = new THREE.Mesh(topCasingGeo, darkTrimMat);
+      topCasing.position.set(0, headerY + 0.005, zSign * (jambDepth * 0.5 + 0.014));
+      topCasing.castShadow = true;
+      topCasing.receiveShadow = true;
+      this.group.add(topCasing);
+    });
+  }
+
+  /**
+   * Porta dupla preta de cinema fiel à referência image-4.png (zero BoxGeometry!):
+   * - Duas folhas simétricas (leftDoorPivot, rightDoorPivot)
+   * - Vigias circulares superiores com aro metálico prateado e vidro luminoso quente de projetor
+   * - Placas verticais centrais de empurrar em aço escovado
+   * - Rodapés metálicos largos na base + 3 dobradiças cilíndricas em cada lateral
+   */
+  _buildCinemaDoubleDoors() {
+    const seamHalfGap = 0.009;
+    const outerInset = 0.012;
+    const leafW = this.openHalfWidth - outerInset - seamHalfGap;
+    const doorH = this.sideHeight - 0.022;
+    const doorThick = 0.068;
+    const pivotY = this.step2Height + 0.012;
+    const pivotZ = 0.036;
+
+    this.leftDoorPivot = new THREE.Group();
+    this.leftDoorPivot.position.set(-this.openHalfWidth + outerInset, pivotY, pivotZ);
+    this.group.add(this.leftDoorPivot);
+
+    this.rightDoorPivot = new THREE.Group();
+    this.rightDoorPivot.position.set(this.openHalfWidth - outerInset, pivotY, pivotZ);
+    this.group.add(this.rightDoorPivot);
+
+    // Vigia circular centrada horizontalmente em cada folha, no terço superior
+    const portholeR = 0.215;
+    const portholeCenterY = doorH * 0.725;
+    const holeOffsetY = portholeCenterY - doorH * 0.5;
+
+    const leafGeo = createCinemaDoorLeafGeometry(leafW, doorH, doorThick, 0, holeOffsetY, portholeR);
+    const pushPlateGeo = createBeveledTimberGeometry(0.255, 0.56, 0.014, 0.008, 0.004);
+    const kickPlateGeo = createBeveledTimberGeometry(leafW - 0.075, 0.295, 0.014, 0.008, 0.004);
+    const portholeBezelGeo = new THREE.TorusGeometry(portholeR + 0.022, 0.032, 16, 40);
+    portholeBezelGeo.scale(1.0, 1.0, 0.48);
+    const portholeGlassGeo = new THREE.CircleGeometry(portholeR + 0.006, 32);
+    const centerAstragalGeo = new THREE.CylinderGeometry(0.008, 0.008, doorH - 0.01, 10);
+    const hingeBarrelGeo = new THREE.CylinderGeometry(0.019, 0.019, 0.165, 12);
+    const hingeRingGeo = new THREE.TorusGeometry(0.021, 0.0045, 8, 16);
+    hingeRingGeo.rotateX(Math.PI / 2);
+
+    const buildSingleLeaf = (pivotGroup, sideSign) => {
+      // sideSign = -1 para folha esquerda (cresce +X), +1 para folha direita (cresce -X)
+      const dirToCenter = -sideSign;
+      const leafCenterX = dirToCenter * (leafW * 0.5);
+
+      const slab = new THREE.Mesh(leafGeo, this._cinemaDoorBlackMat);
+      slab.position.set(leafCenterX, doorH * 0.5, 0);
+      slab.castShadow = true;
+      slab.receiveShadow = true;
+      pivotGroup.add(slab);
+
+      // Friso metálico fino na borda central de encontro das duas folhas
+      const astragal = new THREE.Mesh(centerAstragalGeo, this._cinemaSteelMat);
+      astragal.position.set(dirToCenter * (leafW + 0.004), doorH * 0.5, 0);
+      pivotGroup.add(astragal);
+
+      // Vidro luminoso quente da vigia deixando vazar luz dourada-âmbar do projetor/cinema mesmo fechada!
+      const glassMat = new THREE.MeshStandardMaterial({
+        color: '#fff6df',
+        emissive: new THREE.Color('#ffbe58'),
+        emissiveIntensity: 1.95,
+        roughness: 0.14,
+        metalness: 0.05,
+        transparent: true,
+        opacity: 0.93,
+        side: THREE.DoubleSide,
+      });
+      this.portholeMaterials.push(glassMat);
+
+      const glassDisc = new THREE.Mesh(portholeGlassGeo, glassMat);
+      glassDisc.position.set(leafCenterX, portholeCenterY, 0);
+      pivotGroup.add(glassDisc);
+
+      // Aros circulares prateados da vigia + placas de empurrar + rodapés metálicos (frente e verso)
+      const pushPlateX = dirToCenter * (leafW - 0.205);
+      const pushPlateY = doorH * 0.455;
+      const kickPlateY = 0.175;
+
+      [-1, 1].forEach((zSign) => {
+        const faceZ = zSign * (doorThick * 0.5 + 0.004);
+
+        const bezel = new THREE.Mesh(portholeBezelGeo, this._cinemaSteelMat);
+        bezel.position.set(leafCenterX, portholeCenterY, faceZ + zSign * 0.004);
+        bezel.castShadow = true;
+        pivotGroup.add(bezel);
+
+        const pushPlate = new THREE.Mesh(pushPlateGeo, this._cinemaSteelMat);
+        pushPlate.position.set(pushPlateX, pushPlateY, faceZ);
+        pushPlate.receiveShadow = true;
+        pivotGroup.add(pushPlate);
+
+        const kickPlate = new THREE.Mesh(kickPlateGeo, this._cinemaSteelMat);
+        kickPlate.position.set(leafCenterX, kickPlateY, faceZ);
+        kickPlate.receiveShadow = true;
+        pivotGroup.add(kickPlate);
+      });
+
+      // 3 dobradiças cilíndricas prateadas na lateral externa (topo, meio e base como na referência!)
+      [0.24, doorH * 0.5, doorH - 0.30].forEach((hy) => {
+        const barrel = new THREE.Mesh(hingeBarrelGeo, this._cinemaSteelMat);
+        barrel.position.set(0, hy, 0.012);
+        barrel.castShadow = true;
+        pivotGroup.add(barrel);
+
+        [-0.045, 0.045].forEach((ry) => {
+          const hRing = new THREE.Mesh(hingeRingGeo, this._cinemaSteelMat);
+          hRing.position.set(0, hy + ry, 0.012);
+          pivotGroup.add(hRing);
+        });
+      });
+    };
+
+    buildSingleLeaf(this.leftDoorPivot, -1);
+    buildSingleLeaf(this.rightDoorPivot, 1);
+
+    this.leftDoorPivot.rotation.y = this.staticOpenDoor ? 1.48 : this.leftDoorAngle;
+    this.rightDoorPivot.rotation.y = this.staticOpenDoor ? -1.48 : this.rightDoorAngle;
   }
 
   /**
@@ -876,7 +1173,7 @@ export class Portal {
     const sideH = this.sideHeight;
 
     let geo;
-    if (this.isWoodHouse) {
+    if (this.isWoodHouse || this.isCinemaDoubleDoor) {
       geo = new THREE.PlaneGeometry(w * 2, sideH + 0.03, 18, 22);
       geo.translate(0, (sideH + 0.03) * 0.5, 0);
     } else {
@@ -988,19 +1285,20 @@ export class Portal {
    * Partículas luminosas perfeitamente CIRCULARES e suaves (zero quadrados pixelados!).
    */
   _buildFloatingMotes() {
-    const count = this.isWoodHouse ? 34 : 72;
+    const isCompact = this.isWoodHouse || this.isCinemaDoubleDoor;
+    const count = isCompact ? 38 : 72;
     const positions = new Float32Array(count * 3);
     const phases = new Float32Array(count);
     const sizes = new Float32Array(count);
 
     for (let i = 0; i < count; i++) {
       const angle = Math.random() * Math.PI * 2;
-      const r = (this.isWoodHouse ? 0.55 : 0.75) + Math.random() * (this.isWoodHouse ? 0.85 : 1.15);
+      const r = (isCompact ? 0.55 : 0.75) + Math.random() * (isCompact ? 0.9 : 1.15);
       positions[i * 3] = Math.cos(angle) * r;
       positions[i * 3 + 1] = 0.25 + Math.random() * 2.65;
       positions[i * 3 + 2] = (Math.random() - 0.5) * 0.95;
       phases[i] = Math.random() * Math.PI * 2;
-      sizes[i] = (this.isWoodHouse ? 3.5 : 4.5) + Math.random() * 4.0;
+      sizes[i] = (isCompact ? 3.5 : 4.5) + Math.random() * 4.0;
     }
 
     const geo = new THREE.BufferGeometry();
@@ -1054,7 +1352,11 @@ export class Portal {
   openDoor(soundEngine = null) {
     if (!this.hasDoor || this.doorTargetOpen) return;
     this.doorTargetOpen = true;
-    soundEngine?.playDoorOpen();
+    if (this.isCinemaDoubleDoor && soundEngine?.playCinemaDoorsOpen) {
+      soundEngine.playCinemaDoorsOpen();
+    } else {
+      soundEngine?.playDoorOpen();
+    }
   }
 
   getDoorInteractable() {
@@ -1075,8 +1377,9 @@ export class Portal {
 
   registerColliders(physicsWorld) {
     this.group.updateMatrixWorld(true);
-    const pillarOffsetX = this.isWoodHouse ? this.openHalfWidth + 0.12 : this.openHalfWidth + 0.25;
-    const pillarRadius = this.isWoodHouse ? 0.18 : 0.31;
+    const isRectFrame = this.isWoodHouse || this.isCinemaDoubleDoor;
+    const pillarOffsetX = isRectFrame ? this.openHalfWidth + 0.12 : this.openHalfWidth + 0.25;
+    const pillarRadius = isRectFrame ? 0.18 : 0.31;
     const leftLocal = new THREE.Vector3(-pillarOffsetX, 0, 0).applyMatrix4(this.group.matrixWorld);
     const rightLocal = new THREE.Vector3(pillarOffsetX, 0, 0).applyMatrix4(this.group.matrixWorld);
 
@@ -1120,7 +1423,7 @@ export class Portal {
     const lx = dx * cos - dz * sin;
     const lz = dx * sin + dz * cos;
 
-    if (this.isWoodHouse) {
+    if (this.isWoodHouse || this.isCinemaDoubleDoor) {
       if (Math.abs(lx) <= this.step2RadiusX && Math.abs(lz) <= this.step2RadiusZ) {
         return this.position.y + this.step2Height;
       }
@@ -1185,7 +1488,26 @@ export class Portal {
     this.veilUniforms.uTime.value = elapsedTime;
     this._moteUniforms.uTime.value = elapsedTime;
 
-    if (this.hasDoor && this.doorPivot) {
+    if (this.hasDoor && this.isCinemaDoubleDoor && this.leftDoorPivot && this.rightDoorPivot) {
+      const targetLeft = this.doorTargetOpen ? 1.62 : 0;
+      const targetRight = this.doorTargetOpen ? -1.62 : 0;
+      this.leftDoorAngle = damp(this.leftDoorAngle, targetLeft, 4.2, dt);
+      this.rightDoorAngle = damp(this.rightDoorAngle, targetRight, 4.2, dt);
+      this.leftDoorPivot.rotation.y = this.leftDoorAngle;
+      this.rightDoorPivot.rotation.y = this.rightDoorAngle;
+
+      this.doorOpenProgress = THREE.MathUtils.clamp(Math.abs(this.leftDoorAngle) / 1.56, 0, 1);
+      this.veilUniforms.uOpenFactor.value = 0.34 + this.doorOpenProgress * 0.66;
+      this._moteUniforms.uOpacity.value = 0.22 + this.doorOpenProgress * 0.56;
+
+      if (this.doorOpenProgress > 0.45) {
+        this.isOpen = true;
+        if (this.doorCollider) this.doorCollider.enabled = false;
+      } else {
+        this.isOpen = false;
+        if (this.doorCollider) this.doorCollider.enabled = true;
+      }
+    } else if (this.hasDoor && this.doorPivot) {
       const targetAngle = this.doorTargetOpen ? -1.92 : 0;
       this.doorAngle = damp(this.doorAngle, targetAngle, 4.6, dt);
       this.doorPivot.rotation.y = this.doorAngle;
@@ -1200,6 +1522,13 @@ export class Portal {
       } else {
         this.isOpen = false;
         if (this.doorCollider) this.doorCollider.enabled = true;
+      }
+    }
+
+    if (this.portholeMaterials.length > 0) {
+      const flicker = 1.85 + Math.sin(elapsedTime * 5.4) * 0.14 + Math.cos(elapsedTime * 11.3) * 0.07 + this.proximity * 0.45;
+      for (let i = 0; i < this.portholeMaterials.length; i++) {
+        this.portholeMaterials[i].emissiveIntensity = flicker;
       }
     }
 
