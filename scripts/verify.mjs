@@ -6,9 +6,13 @@ import { PhysicsWorld } from '../src/core/PhysicsWorld.js';
 import { InteractionSystem } from '../src/core/InteractionSystem.js';
 import { SkyCamera } from '../src/controls/SkyCamera.js';
 import { CharacterPhysics } from '../src/character/CharacterPhysics.js';
+import { CharacterModel } from '../src/character/CharacterModel.js';
 import { Map01_WhiteRoom } from '../src/maps/Map01_WhiteRoom.js';
 import { Map02_BeachIsland } from '../src/maps/Map02_BeachIsland.js';
-import { Map03_CavePreview } from '../src/maps/Map03_CavePreview.js';
+import { Map03_DarkCave } from '../src/maps/Map03_DarkCave.js';
+import { Map04_ForestPreview } from '../src/maps/Map04_ForestPreview.js';
+import { createMapById } from '../src/maps/MapRegistry.js';
+import { CHROMATIC_NOTES, detectPitchYIN } from '../src/audio/VoicePitchDetector.js';
 import {
   REAL_MOON_ANGULAR_DIAMETER_DEG,
   MOON_VISUAL_MULTIPLIER,
@@ -299,15 +303,167 @@ function testStage1AndStage2Refined() {
   for (let i = 0; i < 120; i++) map2.cavePortal.update(1 / 60, i / 60, doorCenter);
   assert.equal(map2.cavePortal.isOpen, true);
   map2.dispose(scene);
+  console.log('✓ Ciclo Dia/Noite + Porta do Portal + Ilha de Praia OK.');
 
-  const map3 = new Map03_CavePreview();
+  // =============================================
+  // ETAPA 3: Caverna Escura (SDF + Tocha + 11 Cristais + Portal de Pedras -> Floresta Preview)
+  // =============================================
+  const map3 = createMapById('dark-cave');
+  assert.ok(map3 instanceof Map03_DarkCave, 'MapRegistry deve instanciar Map03_DarkCave');
   map3.build(scene);
+  map3.configureEnvironment(scene, null, null);
   map3.registerPhysics(physicsWorld);
-  assert.equal(map3.getPortals()[0].targetMapId, 'beach-island');
+
+  assert.equal(map3.portals.length, 2, 'Caverna deve possuir portal de entrada e portal final de pedras');
+  assert.equal(map3.entrancePortal.targetMapId, 'beach-island');
+  assert.equal(map3.finalPortal.targetMapId, 'dense-forest');
+  assert.equal(map3.finalPortal.variant, 'stone-wall', 'Portal final deve usar variante stone-wall embutida na parede');
+  assert.ok(Array.isArray(map3.batRoostPoints) && map3.batRoostPoints.length > 0, 'Deve expor batRoostPoints preparados no teto');
+
+  // 1. Colisão nas paredes rochosas por SDF (personagem forçado contra parede desliza e NUNCA sai de sdf < 0!)
+  const cavePlayer = new CharacterPhysics();
+  const caveSpawn = map3.getSpawnPoint('from-beach');
+  cavePlayer.teleport(caveSpawn.position, caveSpawn.facingYaw);
+  assert.ok(map3.evaluateCaveSDF(caveSpawn.position.x, caveSpawn.position.z) < -1.0, 'Spawn da entrada deve estar dentro do túnel');
+
+  // Empurra fortemente para Leste (+X) direto contra a parede rochosa do corredor inicial por 3 segundos
+  for (let i = 0; i < 180; i++) {
+    cavePlayer.update(1 / 60, { x: 1, y: 0 }, camForward, camRight, false, false, physicsWorld, i / 60);
+    const sdfNow = map3.evaluateCaveSDF(cavePlayer.position.x, cavePlayer.position.z);
+    assert.ok(sdfNow < 0, `Personagem nunca pode atravessar a parede SDF da caverna (sdf=${sdfNow.toFixed(3)})`);
+  }
+  console.log('✓ Colisão SDF da Caverna OK: personagem desliza suavemente nas paredes sem nunca sair do SDF (< 0).');
+
+  // 2. Câmera em espaços fechados (SkyCamera nunca atravessa paredes rochosas nem teto!)
+  const caveThreeCam = new THREE.PerspectiveCamera(54, 16 / 9, 0.1, 540);
+  const caveSkyCam = new SkyCamera(caveThreeCam);
+  caveSkyCam.snapBehind(cavePlayer.position, cavePlayer.facingYaw, 8.5);
+  for (let i = 0; i < 120; i++) {
+    // Gira a câmera 360° e olha para baixo (forçando o braço da câmera contra paredes e teto do túnel)
+    caveSkyCam.update(
+      1 / 60,
+      cavePlayer,
+      { lookDeltaX: 0.08, lookDeltaY: i < 40 ? 0.04 : -0.02, zoomDelta: 0 },
+      physicsWorld,
+      0
+    );
+    const camSdf = map3.evaluateCaveSDF(caveThreeCam.position.x, caveThreeCam.position.z);
+    const camCeil = map3.getCeilingHeight(caveThreeCam.position.x, caveThreeCam.position.z);
+    assert.ok(camSdf < -0.1, `Câmera não pode atravessar parede da caverna (camSdf=${camSdf.toFixed(3)})`);
+    assert.ok(caveThreeCam.position.y <= camCeil - 0.1, `Câmera não pode atravessar teto da caverna (y=${caveThreeCam.position.y.toFixed(2)}, teto=${camCeil.toFixed(2)})`);
+  }
+  console.log('✓ SkyCamera em túneis OK: aproxima suavemente e nunca atravessa paredes nem o teto rochoso.');
+
+  // 3. Tocha coletável na entrada -> vai para a mão direita do CharacterModel + ilumina e gera faíscas
+  const charModel = new CharacterModel(scene);
+  let hudTorchVisible = false;
+  charModel.onTorchChange = (equipped) => {
+    hudTorchVisible = equipped;
+  };
+  assert.equal(charModel.hasTorch, false);
+  assert.equal(map3.torchCollected, false);
+
+  const torchSpot = map3._sconceWorldPos.clone();
+  cavePlayer.teleport(new THREE.Vector3(torchSpot.x - 0.8, map3.getGroundHeight(torchSpot.x - 0.8, torchSpot.z), torchSpot.z), 0);
+  interactions.update(map3.getInteractables(), cavePlayer.position, true, {
+    map: map3,
+    characterModel: charModel,
+    playerPhysics: cavePlayer,
+  });
+  assert.equal(map3.torchCollected, true, 'Tocha deve ser marcada como coletada');
+  assert.equal(charModel.hasTorch, true, 'CharacterModel deve equipar a tocha na mão direita');
+  assert.equal(hudTorchVisible, true, 'Indicador minimalista de tocha deve ativar');
+
+  for (let i = 0; i < 90; i++) {
+    charModel.update(1 / 60, i / 60, cavePlayer, null);
+    map3.update(1 / 60, i / 60, cavePlayer);
+  }
+  assert.ok(map3.torchLight && map3.torchLight.intensity >= 30, 'Tocha deve iluminar forte e amplamente os túneis');
+  assert.ok(map3.torchSparks.length > 0, 'Tocha acesa deve emitir faíscas subindo');
+  console.log('✓ Tocha coletável fortalecida + posse na mão direita + indicador minimalista OK.');
+
+  // 4. Grande Salão dos Cristais: espalhados pelo chão e TETO, tamanhos/quantidades/cores variados (maioria azul) + Claraboia!
+  assert.ok(map3.floorCrystalClusters.length >= 30, `Deve haver muitos cristais espalhados pelo salão (obtido=${map3.floorCrystalClusters.length})`);
+  assert.ok(map3.ceilingCrystalClusters.length >= 20, `Deve haver cristais espalhados pelo teto (obtido=${map3.ceilingCrystalClusters.length})`);
+  assert.ok(map3.skylightGroup && map3.skylightSpot, 'Salão deve possuir claraboia com feixe de luz solar/lunar entrando');
+
+  let blueCount = 0;
+  const distinctPalettes = new Set();
+  const distinctPrismCounts = new Set();
+  for (const cluster of map3.crystalClusters) {
+    if (cluster.isBlue) blueCount++;
+    distinctPalettes.add(cluster.paletteName);
+    distinctPrismCounts.add(cluster.prismCount);
+    assert.equal(cluster.material.isMeshPhysicalMaterial, true, 'Cristais devem usar MeshPhysicalMaterial polido');
+    assert.ok(cluster.material.clearcoat >= 0.95 && cluster.material.roughness <= 0.12, 'Cristais devem ser bem polidos');
+  }
+  const blueRatio = blueCount / map3.crystalClusters.length;
+  assert.ok(blueRatio > 0.52, `Maioria dos cristais deve ser em tons de azul (obtido=${(blueRatio * 100).toFixed(1)}%)`);
+  assert.ok(distinctPalettes.size >= 5, 'Deve existir variedade de cores nos cristais além do azul');
+  assert.ok(distinctPrismCounts.size >= 5, 'Deve existir variedade de quantidades de cristais por drusa');
+
+  // 4b. Detector Vocal YIN (todas as 12 notas cromáticas: Dó, Dó#, Ré, Ré#, Mi, Fá, Fá#, Sol, Sol#, Lá, Lá#, Si)
+  //     mudando a cor dos cristais próximos do personagem!
+  const sampleRate = 48000;
+  const synthBuf = new Float32Array(2048);
+  for (let semi = 0; semi < 12; semi++) {
+    const midi = 60 + semi; // C4 (Dó) .. B4 (Si)
+    const freq = 440 * Math.pow(2, (midi - 69) / 12);
+    for (let s = 0; s < synthBuf.length; s++) {
+      const t = s / sampleRate;
+      // Onda vocal rica (fundamental + 2º e 3º harmônicos)
+      synthBuf[s] = 0.25 * Math.sin(2 * Math.PI * freq * t) + 0.08 * Math.sin(4 * Math.PI * freq * t) + 0.04 * Math.sin(6 * Math.PI * freq * t);
+    }
+    const pitch = detectPitchYIN(synthBuf, sampleRate);
+    assert.ok(pitch && pitch.index === semi, `YIN deve reconhecer ${CHROMATIC_NOTES[semi].solfege} (${freq.toFixed(1)}Hz), obtido=${pitch?.solfege}`);
+  }
+
+  const targetCluster = map3.floorCrystalClusters[0];
+  const nearOrigin = new THREE.Vector3(targetCluster.x + 1.0, targetCluster.y, targetCluster.z);
+  map3.applyVoiceNoteToNearbyCrystals(0, nearOrigin, true); // Canta Dó (#ff3b5c)
+  const expectedDoColor = new THREE.Color(CHROMATIC_NOTES[0].color);
+  const cCol = targetCluster.material.color;
+  assert.ok(
+    Math.hypot(cCol.r - expectedDoColor.r, cCol.g - expectedDoColor.g, cCol.b - expectedDoColor.b) < 0.02,
+    'Cristal próximo ao jogador deve mudar para a cor específica da nota cantada'
+  );
+
+  for (let i = 0; i < 200; i++) {
+    map3.update(1 / 60, 2 + i / 60, cavePlayer);
+  }
+  assert.ok(map3.waterDrops.length > 0 || map3.dripRipples.length > 0, 'Gotas de água devem cair das estalactites gerando ondulações');
+  console.log(
+    `✓ Grande Salão (${map3.crystalClusters.length} drusas chão+teto, ${(blueRatio * 100).toFixed(0)}% azuis, claraboia celeste) + Voz 12 notas (Dó..Si) OK.`
+  );
+
+  // 5. Travessia do Portal Final de Pedras Embutido na Parede -> Preview da Floresta Densa (ida e volta!)
+  const forestSpawnBefore = map3.finalPortal.getExitSpawn(1.2);
+  cavePlayer.teleport(forestSpawnBefore.position, Math.PI);
+  let crossedCaveToForest = null;
+  const southForward = new THREE.Vector3(0, 0, 1);
+  for (let i = 0; i < 180; i++) {
+    cavePlayer.update(1 / 60, { x: 0, y: 1 }, southForward, camRight, false, false, physicsWorld, i / 60);
+    const hit = map3.finalPortal.checkCrossing(cavePlayer.prevPosition, cavePlayer.position);
+    if (hit) {
+      crossedCaveToForest = hit;
+      break;
+    }
+  }
+  assert.ok(crossedCaveToForest && crossedCaveToForest.portal.targetMapId === 'dense-forest', 'Deve atravessar o portal de pedras para dense-forest');
+
+  charModel.unequipTorch();
+  assert.equal(hudTorchVisible, false, 'Sair do mapa deve limpar a tocha e ocultar o indicador');
   map3.dispose(scene);
-  console.log('✓ Ciclo Dia/Noite + Porta do Portal + Caverna Preview OK.');
+
+  const map4 = createMapById('dense-forest');
+  assert.ok(map4 instanceof Map04_ForestPreview, 'Destino dense-forest deve carregar Map04_ForestPreview');
+  map4.build(scene);
+  map4.registerPhysics(physicsWorld);
+  assert.equal(map4.getPortals()[0].targetMapId, 'dark-cave', 'Preview da Floresta deve ter portal de retorno para dark-cave');
+  map4.dispose(scene);
+  console.log('✓ Portal final de pedras embutido na parede -> Preview da Floresta Densa (ida e volta) OK.');
 }
 
 checkNoBoxGeometryInSource();
 testStage1AndStage2Refined();
-console.log('\nTodos os testes da Etapa 2 Refinada passaram com sucesso!');
+console.log('\nTodos os testes das Etapas 1, 2 e 3 (Caverna Escura) passaram com sucesso!');

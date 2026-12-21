@@ -87,16 +87,20 @@ export class SkyCamera {
   }
 
   /**
-   * Calcula a distância máxima livre ao longo do raio da câmera sem atravessar o terreno/água.
-   * Quando o jogador olha para cima (pitch < 0), o braço da câmera encurta suavemente
-   * aproximando-se do personagem em vez de achatar o ângulo contra o chão!
+   * Calcula a distância máxima livre ao longo do raio da câmera sem atravessar terreno, água,
+   * paredes rochosas (SDF) nem teto de cavernas.
    */
   _computeClearDistance(lookAt, dir, desiredDist, physicsWorld, playerY) {
     if (!physicsWorld) return desiredDist;
 
+    const hasCaveBounds = Boolean(physicsWorld.boundaryConstraintFn || physicsWorld.ceilingHeightFn);
+    const effectiveMinDist = hasCaveBounds ? 0.82 : this.minDistance;
     let maxSafeDist = desiredDist;
-    const samples = 10;
-    const clearance = 0.34;
+    const samples = hasCaveBounds ? 18 : 10;
+    const floorClearance = 0.34;
+    const wallClearance = 0.46;
+    const ceilingClearance = 0.40;
+    let prevSafeD = 0;
 
     for (let i = 1; i <= samples; i++) {
       const frac = i / samples;
@@ -105,25 +109,61 @@ export class SkyCamera {
       const sy = lookAt.y + dir.y * d;
       const sz = lookAt.z + dir.z * d;
 
+      // 1. Limite de paredes por SDF (caverna) com refino por bisseção suave
+      if (physicsWorld.boundaryConstraintFn) {
+        const b = physicsWorld.boundaryConstraintFn(sx, sz);
+        if (b && b.sdf > -wallClearance) {
+          let lo = prevSafeD;
+          let hi = d;
+          for (let k = 0; k < 5; k++) {
+            const mid = (lo + hi) * 0.5;
+            const mb = physicsWorld.boundaryConstraintFn(lookAt.x + dir.x * mid, lookAt.z + dir.z * mid);
+            if (mb && mb.sdf > -wallClearance) hi = mid;
+            else lo = mid;
+          }
+          maxSafeDist = Math.min(maxSafeDist, Math.max(effectiveMinDist, lo));
+          break;
+        }
+      }
+
+      // 2. Limite de teto abobadado (caverna)
+      if (physicsWorld.ceilingHeightFn) {
+        const ceilY = physicsWorld.ceilingHeightFn(sx, sz);
+        if (sy > ceilY - ceilingClearance) {
+          let lo = prevSafeD;
+          let hi = d;
+          for (let k = 0; k < 5; k++) {
+            const mid = (lo + hi) * 0.5;
+            const my = lookAt.y + dir.y * mid;
+            const mc = physicsWorld.ceilingHeightFn(lookAt.x + dir.x * mid, lookAt.z + dir.z * mid);
+            if (my > mc - ceilingClearance) hi = mid;
+            else lo = mid;
+          }
+          maxSafeDist = Math.min(maxSafeDist, Math.max(effectiveMinDist, lo));
+          break;
+        }
+      }
+
+      // 3. Limite de chão e superfície da água
       const groundY = physicsWorld.getGroundHeight(sx, sz, playerY + 1.0);
       const waterY = physicsWorld.getWaterHeight(sx, sz, 0);
       const floorY = waterY !== null ? Math.max(groundY, waterY - 0.1) : groundY;
-      const minAllowedY = floorY + clearance;
+      const minAllowedY = floorY + floorClearance;
 
       if (sy < minAllowedY) {
         if (dir.y < -0.04) {
-          // Resolve exatamente onde o raio encontraria minAllowedY
           const exactDist = (minAllowedY - lookAt.y) / dir.y;
-          maxSafeDist = Math.min(maxSafeDist, Math.max(this.minDistance, exactDist));
+          maxSafeDist = Math.min(maxSafeDist, Math.max(effectiveMinDist, exactDist));
         } else {
-          // Terreno sobe atrás do jogador mesmo em pitch neutro
-          maxSafeDist = Math.min(maxSafeDist, Math.max(this.minDistance, d * 0.78));
+          maxSafeDist = Math.min(maxSafeDist, Math.max(effectiveMinDist, d * 0.78));
         }
         break;
       }
+
+      prevSafeD = d;
     }
 
-    return clamp(maxSafeDist, this.minDistance, desiredDist);
+    return clamp(maxSafeDist, effectiveMinDist, desiredDist);
   }
 
   update(dt, playerState, frameInput, physicsWorld, portalProximity = 0) {
@@ -208,19 +248,27 @@ export class SkyCamera {
 
     const desiredCamPos = this.currentLookAt.clone().addScaledVector(dir, this.currentDistance);
 
-    // Guarda final absoluta de segurança (caso terreno mude abruptamente)
+    // Guarda final absoluta de segurança (chão, paredes SDF e teto)
     if (physicsWorld) {
       const groundAtCam = physicsWorld.getGroundHeight(desiredCamPos.x, desiredCamPos.z, playerState.position.y + 1.0);
       const minSafeY = groundAtCam + 0.28;
       if (desiredCamPos.y < minSafeY) {
         desiredCamPos.y = minSafeY;
       }
+      if (physicsWorld.boundaryConstraintFn || physicsWorld.ceilingHeightFn) {
+        physicsWorld.clampCameraPoint(this.currentLookAt, desiredCamPos, 0.44, 0.38);
+      }
     }
 
     // Interpola posição mantendo a nitidez do ângulo vertical
-    this.currentPosition.x = damp(this.currentPosition.x, desiredCamPos.x, 15, dt);
-    this.currentPosition.y = damp(this.currentPosition.y, desiredCamPos.y, 15, dt);
-    this.currentPosition.z = damp(this.currentPosition.z, desiredCamPos.z, 15, dt);
+    const posLambda = physicsWorld && (physicsWorld.boundaryConstraintFn || physicsWorld.ceilingHeightFn) ? 18 : 15;
+    this.currentPosition.x = damp(this.currentPosition.x, desiredCamPos.x, posLambda, dt);
+    this.currentPosition.y = damp(this.currentPosition.y, desiredCamPos.y, posLambda, dt);
+    this.currentPosition.z = damp(this.currentPosition.z, desiredCamPos.z, posLambda, dt);
+
+    if (physicsWorld && (physicsWorld.boundaryConstraintFn || physicsWorld.ceilingHeightFn)) {
+      physicsWorld.clampCameraPoint(this.currentLookAt, this.currentPosition, 0.42, 0.36);
+    }
 
     // FOV abre levemente ao olhar para o céu amplo ou correr/planar
     const desiredFov =

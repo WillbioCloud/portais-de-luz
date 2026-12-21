@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as esbuild from 'esbuild';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -23,21 +24,33 @@ const esbuildBin = fs.existsSync(localEsbuild) ? localEsbuild : '/app/node_modul
 const extraNodePath = fs.existsSync('/app/node_modules') ? '/app/node_modules' : '';
 const nodePath = [path.join(gameDir, 'node_modules'), extraNodePath].filter(Boolean).join(path.delimiter);
 
-execFileSync(
-  esbuildBin,
-  [
-    entryFile,
-    '--bundle',
-    '--format=iife',
-    '--target=es2020',
-    '--minify',
-    `--outfile=${tmpBundle}`,
-  ],
-  {
-    stdio: 'inherit',
-    env: { ...process.env, NODE_PATH: nodePath },
-  }
-);
+if (esbuild?.buildSync) {
+  esbuild.buildSync({
+    entryPoints: [entryFile],
+    bundle: true,
+    format: 'iife',
+    target: 'es2020',
+    minify: true,
+    outfile: tmpBundle,
+  });
+} else {
+  execFileSync(
+    esbuildBin,
+    [
+      entryFile,
+      '--bundle',
+      '--format=iife',
+      '--target=es2020',
+      '--minify',
+      `--outfile=${tmpBundle}`,
+    ],
+    {
+      stdio: 'inherit',
+      shell: process.platform === 'win32',
+      env: { ...process.env, NODE_PATH: nodePath },
+    }
+  );
+}
 
 const bundledJs = fs.readFileSync(tmpBundle, 'utf8');
 const templateHtml = fs.readFileSync(templateFile, 'utf8');

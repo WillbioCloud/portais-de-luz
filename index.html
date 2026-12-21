@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <title>Portais de Luz — Etapa 2: Sala Branca & Ilha de Praia</title>
+  <title>Portais de Luz — Etapa 3: Caverna Escura</title>
   <style>
     * {
       box-sizing: border-box;
@@ -188,6 +188,72 @@
       opacity: 0;
     }
 
+    /* Ícone minimalista único da tocha (parte inferior central, oculto por padrão — zero inventário/slots!) */
+    #torch-indicator {
+      position: fixed;
+      bottom: max(20px, env(safe-area-inset-bottom));
+      left: 50%;
+      transform: translateX(-50%) scale(0.86);
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 50% 42%, rgba(255, 198, 112, 0.26) 0%, rgba(26, 20, 18, 0.54) 78%);
+      border: 1px solid rgba(255, 184, 92, 0.38);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      box-shadow: 0 0 18px rgba(255, 152, 56, 0.32), inset 0 0 10px rgba(255, 210, 130, 0.18);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 420ms ease, transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+      z-index: 18;
+    }
+
+    #torch-indicator.visible {
+      opacity: 0.88;
+      transform: translateX(-50%) scale(1);
+      animation: torchHudGlow 2.4s infinite ease-in-out;
+    }
+
+    #torch-indicator svg {
+      width: 20px;
+      height: 20px;
+      overflow: visible;
+    }
+
+    @keyframes torchHudGlow {
+      0%, 100% { box-shadow: 0 0 15px rgba(255, 148, 52, 0.28), inset 0 0 8px rgba(255, 204, 120, 0.16); }
+      50% { box-shadow: 0 0 24px rgba(255, 176, 76, 0.48), inset 0 0 12px rgba(255, 222, 148, 0.28); }
+    }
+
+    #voice-note-pill {
+      position: fixed;
+      bottom: max(68px, calc(env(safe-area-inset-bottom) + 54px));
+      left: 50%;
+      transform: translateX(-50%) translateY(6px) scale(0.92);
+      padding: 4px 13px;
+      border-radius: 999px;
+      background: rgba(14, 18, 28, 0.68);
+      border: 1px solid rgba(110, 238, 255, 0.55);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 220ms ease, transform 220ms ease, border-color 180ms ease, box-shadow 180ms ease;
+      z-index: 19;
+    }
+
+    #voice-note-pill.visible {
+      opacity: 0.94;
+      transform: translateX(-50%) translateY(0) scale(1);
+    }
+
     #joystick-base {
       position: fixed;
       top: 0;
@@ -309,6 +375,7 @@
   </div>
 
   <div id="top-controls">
+    <button id="btn-mic" class="hud-pill" type="button" style="display:none" title="Ativar microfone: cante notas (Dó, Ré, Mi, Fá, Sol, Lá, Si e sustenidos) para mudar a cor dos cristais próximos!">Voz: Ativar</button>
     <button id="btn-time" class="hud-pill" type="button" style="display:none" title="Avançar horário do dia (Sol / Pôr do Sol / Noite)">Tempo: Dia</button>
     <button id="btn-audio" class="hud-pill" type="button">Som: On</button>
     <button id="btn-glb" class="hud-pill" type="button" title="Testar um modelo 3D .glb no personagem">Trocar GLB</button>
@@ -318,6 +385,14 @@
 
   <div id="portal-hint"></div>
   <div id="interact-hint"></div>
+  <div id="voice-note-pill" aria-hidden="true">♪ Dó</div>
+
+  <div id="torch-indicator" aria-hidden="true">
+    <svg viewBox="0 0 24 24" fill="none">
+      <path d="M12 3.2c1.9 2.3 3.4 4.3 3.4 6.4a3.4 3.4 0 0 1-6.8 0c0-1.6.9-3.2 2.1-4.8.3 1.1.9 1.7 1.3 1.9-.2-1.2 0-2.4 0-3.5z" fill="#ffbe5c" stroke="#ffe7ad" stroke-width="0.8" stroke-linejoin="round"/>
+      <path d="M10.3 12.6h3.4l-.6 7.8a1.1 1.1 0 0 1-2.2 0l-.6-7.8z" fill="rgba(196, 148, 98, 0.9)" stroke="rgba(255, 224, 178, 0.65)" stroke-width="0.9" stroke-linejoin="round"/>
+    </svg>
+  </div>
 
   <div id="controls-hint">
     <span class="mobile-text">Toque à esquerda para andar • Arraste à direita para câmera • Botões à direita para Pular/Planar e Interagir</span>

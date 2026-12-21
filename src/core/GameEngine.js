@@ -7,6 +7,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { PhysicsWorld } from './PhysicsWorld.js';
 import { InteractionSystem } from './InteractionSystem.js';
 import { SoundEngine } from '../audio/SoundEngine.js';
+import { VoicePitchDetector } from '../audio/VoicePitchDetector.js';
 import { InputManager } from '../controls/InputManager.js';
 import { SkyCamera } from '../controls/SkyCamera.js';
 import { CharacterPhysics } from '../character/CharacterPhysics.js';
@@ -62,6 +63,15 @@ export class GameEngine {
 
     this.physicsWorld = new PhysicsWorld();
     this.soundEngine = new SoundEngine();
+    this.voiceDetector = new VoicePitchDetector({
+      onStateChange: (active) => {
+        this.ui.onVoiceStateChange?.(active);
+      },
+      onNoteChange: (note) => {
+        this.ui.onVoiceNoteChange?.(note);
+      },
+    });
+    this._userHasInteracted = false;
 
     this.interactionSystem = new InteractionSystem({
       onActiveChange: (active) => {
@@ -71,6 +81,7 @@ export class GameEngine {
 
     this.input = new InputManager(this.renderer.domElement, {
       onFirstInteraction: () => {
+        this._userHasInteracted = true;
         this.soundEngine.unlock();
         this.ui.onFirstInteraction?.();
       },
@@ -81,6 +92,10 @@ export class GameEngine {
     });
 
     this.characterModel = new CharacterModel(this.scene);
+    this.characterModel.onTorchChange = (equipped) => {
+      this.soundEngine.setTorchEquipped(equipped);
+      this.ui.onTorchChange?.(equipped);
+    };
 
     this.playerPhysics = new CharacterPhysics({
       onJump: () => {
@@ -148,6 +163,7 @@ export class GameEngine {
 
   async loadMap(mapId, spawnId = 'default') {
     this.interactionSystem.clear();
+    this.characterModel.unequipTorch();
     this.characterModel.clearHeldItem();
 
     if (this.currentMap) {
@@ -156,6 +172,7 @@ export class GameEngine {
     }
 
     const nextMap = createMapById(mapId);
+    nextMap._latestSoundEngine = this.soundEngine;
     nextMap.build(this.scene);
     nextMap.registerPhysics(this.physicsWorld);
     this.currentMap = nextMap;
@@ -174,7 +191,17 @@ export class GameEngine {
     nextMap.configureEnvironment(this.scene, this.renderer, this.bloomPass, this.camera);
 
     this.soundEngine.setAmbience(nextMap.ambience);
+    if (mapId === 'dark-cave' && this._userHasInteracted && !this.voiceDetector.active) {
+      this.voiceDetector.start().catch(() => {});
+    } else if (mapId !== 'dark-cave' && this.voiceDetector.active) {
+      this.voiceDetector.stop();
+    }
     this.ui.onMapLoaded?.(nextMap);
+  }
+
+  async toggleVoiceListening() {
+    this._userHasInteracted = true;
+    return this.voiceDetector.toggle();
   }
 
   advanceTimeOfDay() {
@@ -233,8 +260,13 @@ export class GameEngine {
       this._elapsed
     );
 
-    // 4. Atualização do mapa atual, interações e portais
+    // 4. Atualização do mapa atual, voz no microfone, interações e portais
     if (this.currentMap) {
+      const voiceNote = this.voiceDetector.update(dt);
+      if (voiceNote && this.currentMap.setVoiceNote) {
+        this.currentMap.setVoiceNote(voiceNote);
+      }
+
       this.currentMap.update(
         dt,
         this._elapsed,

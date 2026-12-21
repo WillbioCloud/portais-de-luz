@@ -1,6 +1,7 @@
 import { Map01_WhiteRoom } from './Map01_WhiteRoom.js';
 import { Map02_BeachIsland } from './Map02_BeachIsland.js';
-import { Map03_CavePreview } from './Map03_CavePreview.js';
+import { Map03_DarkCave } from './Map03_DarkCave.js';
+import { Map04_ForestPreview } from './Map04_ForestPreview.js';
 
 /**
  * Registro central de todos os mapas do roteiro (organizado por etapas).
@@ -26,17 +27,17 @@ export const MAP_ROADMAP = [
     id: 'dark-cave',
     stage: 3,
     name: 'Caverna Escura',
-    status: 'preview',
-    portalType: 'Tocha coletável + Portal de pedras embutido na parede',
-    factory: () => new Map03_CavePreview(),
+    status: 'ready',
+    portalType: 'Túneis em SDF + Tocha coletável + Salão de 11 Cristais + Portal de pedras embutido na parede',
+    factory: () => new Map03_DarkCave(),
   },
   {
     id: 'dense-forest',
     stage: 4,
     name: 'Floresta Densa',
-    status: 'planned',
+    status: 'preview',
     portalType: 'Trilha orgânica + sons de pássaros e animais + Portal',
-    factory: null,
+    factory: () => new Map04_ForestPreview(),
   },
   {
     id: 'cinema',

@@ -41,7 +41,6 @@ export function createSandTextures() {
     for (let x = 0; x < 256; x++) {
       const u = (x / 256) * Math.PI * 2;
       const v = (y / 256) * Math.PI * 2;
-      // Ondulações sutis de vento na areia + granulação fina natural
       const ripple = Math.sin(v * 6 + Math.sin(u * 2) * 0.9) * 0.5 + 0.5;
       const grain = (Math.sin(x * 12.9898 + y * 78.233) * 43758.5453) % 1;
       const gAbs = Math.abs(grain);
@@ -85,7 +84,6 @@ export function createPalmBarkTextures() {
   bCtx.fillStyle = '#808080';
   bCtx.fillRect(0, 0, 128, 256);
 
-  // Anéis horizontais característicos do tronco de coqueiro
   const ringCount = 16;
   for (let i = 0; i < ringCount; i++) {
     const y = (i / ringCount) * 256;
@@ -108,7 +106,6 @@ export function createPalmBarkTextures() {
     bCtx.fillRect(0, y, 128, h);
   }
 
-  // Fibras verticais sutis
   for (let s = 0; s < 220; s++) {
     const x = (s * 37) % 128;
     const y = (s * 73) % 256;
@@ -167,7 +164,7 @@ export function createCoastalRockTextures() {
 }
 
 /**
- * Textura de madeira praiana envelhecida pelo sol (para o píer e troncos da fogueira).
+ * Textura de madeira praiana envelhecida pelo sol (para o píer, tocha e troncos).
  */
 export function createWeatheredWoodTexture() {
   const canvas = createCanvas(256, 128);
@@ -209,7 +206,6 @@ export function createWovenMatTexture() {
     ctx.lineWidth = 5;
     ctx.stroke();
   }
-  // Trama radial sutil
   ctx.strokeStyle = 'rgba(130, 92, 54, 0.16)';
   ctx.lineWidth = 1.5;
   for (let a = 0; a < 36; a++) {
@@ -281,4 +277,55 @@ export function createWaterRippleTexture() {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
+}
+
+/**
+ * Textura procedural de rocha calcária/ardósia úmida de caverna (estratos minerais,
+ * fissuras escuras, manchas úmidas e mapa de relevo profundo que reage à luz quente da tocha).
+ */
+export function createCaveRockTextures(repeatX = 1, repeatY = 1) {
+  const canvas = createCanvas(256, 256);
+  const bumpCanvas = createCanvas(256, 256);
+  if (!canvas || !bumpCanvas) return { map: null, bumpMap: null };
+
+  const ctx = canvas.getContext('2d');
+  const bCtx = bumpCanvas.getContext('2d');
+  const img = ctx.createImageData(256, 256);
+  const bImg = bCtx.createImageData(256, 256);
+
+  for (let y = 0; y < 256; y++) {
+    for (let x = 0; x < 256; x++) {
+      const u = (x / 256) * Math.PI * 2;
+      const v = (y / 256) * Math.PI * 2;
+
+      const strata = Math.sin(v * 5.0 + Math.sin(u * 2.0) * 1.15 + Math.cos(u * 5.0 + v * 2.0) * 0.45) * 0.5 + 0.5;
+      const ridge = Math.cos(u * 4.0 - Math.sin(v * 6.0) * 0.8) * 0.5 + 0.5;
+      const crackRaw = Math.abs(Math.sin(u * 3.0 + v * 4.0 + Math.sin(u * 7.0) * 0.5));
+      const crack = Math.pow(crackRaw, 0.35);
+      const grain = Math.abs((Math.sin(x * 17.23 + y * 63.91) * 43758.5453) % 1);
+
+      const hVal = (strata * 0.42 + ridge * 0.34 + grain * 0.24) * crack;
+      const idx = (y * 256 + x) * 4;
+
+      const warmVein = Math.max(0, Math.sin(u * 2.0 - v * 3.0)) * 0.28;
+      const base = 118 + hVal * 108;
+      img.data[idx] = Math.min(255, Math.floor(base + warmVein * 44));
+      img.data[idx + 1] = Math.min(255, Math.floor(base * 0.94 + warmVein * 22));
+      img.data[idx + 2] = Math.min(255, Math.floor(base * 0.90));
+      img.data[idx + 3] = 255;
+
+      const b = Math.min(255, Math.max(0, Math.floor(24 + hVal * 220)));
+      bImg.data[idx] = b;
+      bImg.data[idx + 1] = b;
+      bImg.data[idx + 2] = b;
+      bImg.data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  bCtx.putImageData(bImg, 0, 0);
+
+  return {
+    map: finalizeRepeatTexture(canvas, repeatX, repeatY, true),
+    bumpMap: finalizeRepeatTexture(bumpCanvas, repeatX, repeatY, false),
+  };
 }

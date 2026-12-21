@@ -15,6 +15,10 @@ export class SoundEngine {
     this.initialized = false;
     this.currentAmbience = 'none';
     this.ambientNodes = [];
+    this.torchEquipped = false;
+    this.torchCrackleGain = null;
+    this._torchNodes = [];
+    this._lastDripTime = 0;
   }
 
   unlock() {
@@ -38,6 +42,7 @@ export class SoundEngine {
       this.ambientGain.connect(this.masterGain);
 
       this._setupPortalHum();
+      this._setupTorchLoop();
 
       this.initialized = true;
       if (this.currentAmbience !== 'none') {
@@ -178,6 +183,69 @@ export class SoundEngine {
       noise.start();
       waveLfo.start();
       this.ambientNodes.push(noise, filter, waveLfo, waveDepth, g);
+    } else if (type === 'dark-cave') {
+      // Ambiência subterrânea minimalista e quase silenciosa ("pouco barulho"):
+      // apenas um sopro de ar profundo quase imperceptível para dar espaço às gotas d'água e passos
+      const bufferSize = this.ctx.sampleRate * 3;
+      const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      let last = 0;
+      for (let i = 0; i < bufferSize; i++) {
+        const w = Math.random() * 2 - 1;
+        last = 0.992 * last + w * 0.018;
+        data[i] = last;
+      }
+      const air = this.ctx.createBufferSource();
+      air.buffer = buffer;
+      air.loop = true;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 135;
+
+      const airGain = this.ctx.createGain();
+      airGain.gain.value = 0.045;
+
+      air.connect(filter);
+      filter.connect(airGain);
+      airGain.connect(this.ambientGain);
+      air.start();
+
+      // Harmônico grave sub-audível super discreto
+      const subOsc = this.ctx.createOscillator();
+      subOsc.type = 'sine';
+      subOsc.frequency.value = 73.42;
+      const subGain = this.ctx.createGain();
+      subGain.gain.value = 0.014;
+      subOsc.connect(subGain);
+      subGain.connect(this.ambientGain);
+      subOsc.start();
+
+      this.ambientNodes.push(air, filter, airGain, subOsc, subGain);
+    } else if (type === 'forest-preview') {
+      // Brisa suave entre folhas da clareira de preview da Floresta Densa
+      const bufferSize = this.ctx.sampleRate * 3;
+      const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      let b0 = 0;
+      for (let i = 0; i < bufferSize; i++) {
+        b0 = 0.96 * b0 + (Math.random() * 2 - 1) * 0.04;
+        data[i] = b0;
+      }
+      const wind = this.ctx.createBufferSource();
+      wind.buffer = buffer;
+      wind.loop = true;
+      const flt = this.ctx.createBiquadFilter();
+      flt.type = 'bandpass';
+      flt.frequency.value = 520;
+      flt.Q.value = 0.7;
+      const g = this.ctx.createGain();
+      g.gain.value = 0.09;
+      wind.connect(flt);
+      flt.connect(g);
+      g.connect(this.ambientGain);
+      wind.start();
+      this.ambientNodes.push(wind, flt, g);
     } else if (type === 'cave-preview') {
       // Drone grave e misterioso de caverna
       [98.0, 146.83].forEach((freq, idx) => {
@@ -224,10 +292,42 @@ export class SoundEngine {
       return;
     }
 
+    if (surface === 'wet-stone' || surface === 'stone') {
+      // Passo sutil em pedra úmida com leve reverberação curta de caverna
+      const baseFreq = 148 + Math.random() * 32;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(baseFreq, now);
+      osc.frequency.exponentialRampToValueAtTime(68, now + 0.055);
+      gain.gain.setValueAtTime(0.036 * intensity, now);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.068);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.072);
+
+      if (surface === 'wet-stone') {
+        // Estalo finíssimo de película d'água + eco distante muito baixo
+        const echoOsc = this.ctx.createOscillator();
+        const echoGain = this.ctx.createGain();
+        echoOsc.type = 'sine';
+        echoOsc.frequency.setValueAtTime(baseFreq * 1.45, now + 0.11);
+        echoOsc.frequency.exponentialRampToValueAtTime(95, now + 0.18);
+        echoGain.gain.setValueAtTime(0.009 * intensity, now + 0.11);
+        echoGain.gain.exponentialRampToValueAtTime(0.0004, now + 0.19);
+        echoOsc.connect(echoGain);
+        echoGain.connect(this.masterGain);
+        echoOsc.start(now + 0.11);
+        echoOsc.stop(now + 0.2);
+      }
+      return;
+    }
+
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'sine';
-    const baseFreq = surface === 'stone' ? 130 + Math.random() * 25 : 165 + Math.random() * 35;
+    const baseFreq = 165 + Math.random() * 35;
     osc.frequency.setValueAtTime(baseFreq, now);
     osc.frequency.exponentialRampToValueAtTime(62, now + 0.065);
     gain.gain.setValueAtTime(0.048 * intensity, now);
@@ -401,6 +501,116 @@ export class SoundEngine {
     flt.connect(g);
     g.connect(this.masterGain);
     src.start(now);
+  }
+
+  _setupTorchLoop() {
+    if (!this.ctx) return;
+    const len = this.ctx.sampleRate * 3;
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    let warm = 0;
+    for (let i = 0; i < len; i++) {
+      const w = Math.random() * 2 - 1;
+      warm = 0.93 * warm + w * 0.06;
+      // Micro-estalinhos esparsos e super suaves da resina queimando
+      const pop = Math.random() < 0.0007 ? (Math.random() * 2 - 1) * 0.35 : 0;
+      ch[i] = warm + pop;
+    }
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = 460;
+    filter.Q.value = 0.85;
+
+    const gain = this.ctx.createGain();
+    gain.gain.value = this.torchEquipped ? 0.022 : 0.0001;
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+    src.start();
+
+    this.torchCrackleGain = gain;
+    this._torchNodes.push(src, filter, gain);
+  }
+
+  setTorchEquipped(equipped) {
+    this.torchEquipped = Boolean(equipped);
+    if (!this.initialized || !this.torchCrackleGain || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.torchCrackleGain.gain.setTargetAtTime(this.torchEquipped ? 0.022 : 0.0001, now, 0.22);
+  }
+
+  playTorchPickup() {
+    if (!this.initialized || this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Sopro quente da chama + nota acolhedora sutil
+    const dur = 0.28;
+    const buf = this.ctx.createBuffer(1, Math.floor(this.ctx.sampleRate * dur), this.ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < ch.length; i++) {
+      const t = i / ch.length;
+      ch[i] = (Math.random() * 2 - 1) * Math.sin(t * Math.PI) * 0.7;
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const flt = this.ctx.createBiquadFilter();
+    flt.type = 'bandpass';
+    flt.frequency.setValueAtTime(320, now);
+    flt.frequency.exponentialRampToValueAtTime(680, now + dur);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.085, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    src.connect(flt);
+    flt.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+
+    const chime = this.ctx.createOscillator();
+    const cg = this.ctx.createGain();
+    chime.type = 'sine';
+    chime.frequency.setValueAtTime(523.25, now + 0.04);
+    chime.frequency.exponentialRampToValueAtTime(659.25, now + 0.35);
+    cg.gain.setValueAtTime(0.038, now + 0.04);
+    cg.gain.exponentialRampToValueAtTime(0.0006, now + 0.55);
+    chime.connect(cg);
+    cg.connect(this.masterGain);
+    chime.start(now + 0.04);
+    chime.stop(now + 0.58);
+  }
+
+  /**
+   * Som cristalino, esparso e reverberado de gota d'água caindo em poça na caverna.
+   */
+  playCaveDrip(proximity01 = 0.6) {
+    if (!this.initialized || this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Evita sobreposição excessiva mantendo atmosfera silenciosa e contemplativa
+    if (now - this._lastDripTime < 0.85) return;
+    this._lastDripTime = now;
+
+    const p = Math.max(0.08, Math.min(1, proximity01));
+    const basePitch = 980 + Math.random() * 420;
+
+    [0, 0.19, 0.38].forEach((delay, idx) => {
+      const atten = idx === 0 ? 1.0 : idx === 1 ? 0.28 : 0.09;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      const t0 = now + delay;
+      osc.frequency.setValueAtTime(basePitch * 0.78, t0);
+      osc.frequency.exponentialRampToValueAtTime(basePitch * 1.32, t0 + 0.045);
+      g.gain.setValueAtTime(0.042 * p * atten, t0);
+      g.gain.exponentialRampToValueAtTime(0.0004, t0 + 0.095);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.11);
+    });
   }
 
   playJump() {

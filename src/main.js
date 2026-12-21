@@ -10,6 +10,9 @@ function bootstrap() {
   const interactHintEl = document.getElementById('interact-hint');
   const interactBtnEl = document.getElementById('btn-interact');
   const interactBtnLabelEl = document.getElementById('btn-interact-label');
+  const torchIndicatorEl = document.getElementById('torch-indicator');
+  const voiceNotePillEl = document.getElementById('voice-note-pill');
+  const micBtn = document.getElementById('btn-mic');
   const audioBtn = document.getElementById('btn-audio');
   const timeBtn = document.getElementById('btn-time');
   const glbInput = document.getElementById('glb-file-input');
@@ -54,6 +57,17 @@ function bootstrap() {
         timeBtn.style.display = 'none';
       }
 
+      // Mostra botão de Voz/Microfone na Caverna Escura para ressonância cromática dos cristais
+      if (micBtn) {
+        if (map.id === 'dark-cave') {
+          micBtn.style.display = 'inline-flex';
+          micBtn.textContent = engine.voiceDetector.active ? 'Voz: Ouvindo' : 'Voz: Ativar';
+        } else {
+          micBtn.style.display = 'none';
+          voiceNotePillEl?.classList.remove('visible');
+        }
+      }
+
       // Atalho rápido conveniente no topo para ir direto testar a Ilha ou voltar à Sala Branca
       if (map.id === 'white-room') {
         mapJumpBtn.textContent = 'Ir para Ilha';
@@ -72,12 +86,48 @@ function bootstrap() {
               ? 'Beber'
               : item.icon === 'door'
                 ? 'Abrir'
-                : 'Usar';
+                : item.icon === 'torch'
+                  ? 'Pegar'
+                  : 'Usar';
         interactHintEl.textContent = `${item.label}  •  [E]`;
         interactHintEl.classList.add('visible');
       } else {
         interactBtnEl.classList.remove('visible');
         interactHintEl.classList.remove('visible');
+      }
+    },
+    onTorchChange: (equipped) => {
+      if (torchIndicatorEl) {
+        torchIndicatorEl.classList.toggle('visible', Boolean(equipped));
+        if (equipped) {
+          hintBarEl.classList.add('hidden');
+        }
+      }
+    },
+    onVoiceStateChange: (active) => {
+      if (micBtn) {
+        micBtn.textContent = active ? 'Voz: Ouvindo' : 'Voz: Ativar';
+      }
+      if (!active) {
+        voiceNotePillEl?.classList.remove('visible');
+      }
+    },
+    onVoiceNoteChange: (note) => {
+      if (!voiceNotePillEl) return;
+      if (note) {
+        voiceNotePillEl.textContent = `♪ ${note.solfege}`;
+        voiceNotePillEl.style.borderColor = note.color;
+        voiceNotePillEl.style.boxShadow = `0 0 18px ${note.color}66`;
+        voiceNotePillEl.style.color = note.color;
+        voiceNotePillEl.classList.add('visible');
+        if (micBtn && engine.voiceDetector.active) {
+          micBtn.textContent = `♪ Voz: ${note.solfege}`;
+        }
+      } else {
+        voiceNotePillEl.classList.remove('visible');
+        if (micBtn && engine.voiceDetector.active) {
+          micBtn.textContent = 'Voz: Ouvindo';
+        }
       }
     },
     onPortalProximity: (prox, portal) => {
@@ -104,6 +154,12 @@ function bootstrap() {
     const muted = engine.soundEngine.toggleMute();
     audioBtn.textContent = muted ? 'Som: Off' : 'Som: On';
     audioBtn.classList.toggle('muted', muted);
+  });
+
+  micBtn?.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    engine.soundEngine.unlock();
+    await engine.toggleVoiceListening();
   });
 
   timeBtn.addEventListener('click', (e) => {

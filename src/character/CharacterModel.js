@@ -35,12 +35,18 @@ export class CharacterModel {
 
     this.shoulderAnchor = new THREE.Object3D();
     this.handAttachPoint = new THREE.Object3D();
+    this.glbTorchAnchor = new THREE.Object3D();
+    this.glbTorchAnchor.position.set(0.32, 1.18, 0.36);
+    this.visualPivot.add(this.glbTorchAnchor);
 
-    // Estado da animação de beber água de coco
+    // Estado da animação de beber água de coco e posse de tocha
     this.drinkTimer = 0;
     this.drinkDuration = 2.6;
     this.heldItem = null;
     this.onDrinkFinished = null;
+    this.equippedTorch = null;
+    this.hasTorch = false;
+    this.onTorchChange = null;
 
     this._buildPlaceholderRig();
     this.scene.add(this.root);
@@ -51,24 +57,28 @@ export class CharacterModel {
   }
 
   _createContactShadow() {
-    const size = 128;
-    const canvas = document.createElement('canvas');
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext('2d');
-    const grad = ctx.createRadialGradient(size / 2, size / 2, 4, size / 2, size / 2, size / 2);
-    grad.addColorStop(0, 'rgba(30, 44, 72, 0.34)');
-    grad.addColorStop(0.55, 'rgba(40, 58, 92, 0.14)');
-    grad.addColorStop(1, 'rgba(40, 58, 92, 0.0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, size, size);
+    let tex = null;
+    if (typeof document !== 'undefined') {
+      const size = 128;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      const grad = ctx.createRadialGradient(size / 2, size / 2, 4, size / 2, size / 2, size / 2);
+      grad.addColorStop(0, 'rgba(30, 44, 72, 0.34)');
+      grad.addColorStop(0.55, 'rgba(40, 58, 92, 0.14)');
+      grad.addColorStop(1, 'rgba(40, 58, 92, 0.0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, size, size);
+      tex = new THREE.CanvasTexture(canvas);
+    }
 
-    const tex = new THREE.CanvasTexture(canvas);
     const geo = new THREE.PlaneGeometry(1.35, 1.35);
     geo.rotateX(-Math.PI / 2);
     const mat = new THREE.MeshBasicMaterial({
       map: tex,
       transparent: true,
+      opacity: tex ? 1.0 : 0.18,
       depthWrite: false,
     });
     const mesh = new THREE.Mesh(geo, mat);
@@ -214,6 +224,48 @@ export class CharacterModel {
     this.heldItem = null;
     this.drinkTimer = 0;
     this.onDrinkFinished = null;
+    if (!this.hasTorch) {
+      this.handAttachPoint.rotation.set(0, 0, 0);
+    }
+  }
+
+  /**
+   * Equipa a tocha coletável na mão direita do personagem, mantendo o braço erguido à frente
+   * para iluminar os túneis da caverna mesmo correndo, pulando ou planando.
+   */
+  equipTorch(torchGroup) {
+    if (!torchGroup) return;
+    if (this.equippedTorch && this.equippedTorch !== torchGroup) {
+      this.unequipTorch();
+    }
+    if (torchGroup.parent) {
+      torchGroup.parent.remove(torchGroup);
+    }
+
+    const mount = this.usingGLB ? this.glbTorchAnchor : this.handAttachPoint;
+    torchGroup.position.set(0, -0.02, 0.04);
+    torchGroup.rotation.set(0, 0, 0);
+    torchGroup.scale.setScalar(1);
+    mount.add(torchGroup);
+
+    this.equippedTorch = torchGroup;
+    this.hasTorch = true;
+    this.onTorchChange?.(true);
+  }
+
+  unequipTorch() {
+    if (this.equippedTorch) {
+      if (this.equippedTorch.parent) {
+        this.equippedTorch.parent.remove(this.equippedTorch);
+      }
+      this.equippedTorch = null;
+    }
+    const hadTorch = this.hasTorch;
+    this.hasTorch = false;
+    this.handAttachPoint.rotation.set(0, 0, 0);
+    if (hadTorch) {
+      this.onTorchChange?.(false);
+    }
   }
 
   async loadGLB(source) {
@@ -345,6 +397,9 @@ export class CharacterModel {
     }
 
     if (this.usingGLB) {
+      if (this.equippedTorch && this.equippedTorch.parent !== this.glbTorchAnchor) {
+        this.glbTorchAnchor.add(this.equippedTorch);
+      }
       if (this.mixer) {
         if (physics.isSwimming) {
           this._switchGlbAction('fall');
@@ -389,16 +444,18 @@ export class CharacterModel {
       this.leftArmPivot.rotation.x = damp(this.leftArmPivot.rotation.x, -legSwing * 0.85, 16, dt);
       this.leftArmPivot.rotation.z = damp(this.leftArmPivot.rotation.z, 0.12 + speed * 0.12, 12, dt);
 
-      if (!isDrinking) {
+      if (!isDrinking && !this.hasTorch) {
         this.rightArmPivot.rotation.x = damp(this.rightArmPivot.rotation.x, legSwing * 0.85, 16, dt);
         this.rightArmPivot.rotation.z = damp(this.rightArmPivot.rotation.z, -(0.12 + speed * 0.12), 12, dt);
       }
     } else if (physics.isGliding) {
       this.hips.position.y = damp(this.hips.position.y, 0.76 + Math.sin(elapsedTime * 5) * 0.02, 12, dt);
       this.leftArmPivot.rotation.z = damp(this.leftArmPivot.rotation.z, 1.05, 10, dt);
-      this.rightArmPivot.rotation.z = damp(this.rightArmPivot.rotation.z, -1.05, 10, dt);
       this.leftArmPivot.rotation.x = damp(this.leftArmPivot.rotation.x, -0.25, 10, dt);
-      this.rightArmPivot.rotation.x = damp(this.rightArmPivot.rotation.x, -0.25, 10, dt);
+      if (!this.hasTorch) {
+        this.rightArmPivot.rotation.z = damp(this.rightArmPivot.rotation.z, -1.05, 10, dt);
+        this.rightArmPivot.rotation.x = damp(this.rightArmPivot.rotation.x, -0.25, 10, dt);
+      }
       this.leftLegPivot.rotation.x = damp(this.leftLegPivot.rotation.x, 0.38, 10, dt);
       this.rightLegPivot.rotation.x = damp(this.rightLegPivot.rotation.x, 0.22, 10, dt);
     } else {
@@ -407,7 +464,7 @@ export class CharacterModel {
       this.rightLegPivot.rotation.x = damp(this.rightLegPivot.rotation.x, rising ? 0.35 : -0.15, 12, dt);
       this.leftArmPivot.rotation.z = damp(this.leftArmPivot.rotation.z, 0.55, 10, dt);
       this.leftArmPivot.rotation.x = damp(this.leftArmPivot.rotation.x, rising ? -0.55 : -0.2, 10, dt);
-      if (!isDrinking) {
+      if (!isDrinking && !this.hasTorch) {
         this.rightArmPivot.rotation.z = damp(this.rightArmPivot.rotation.z, -0.55, 10, dt);
         this.rightArmPivot.rotation.x = damp(this.rightArmPivot.rotation.x, rising ? -0.55 : -0.2, 10, dt);
       }
@@ -418,6 +475,22 @@ export class CharacterModel {
       const sipWave = Math.sin(elapsedTime * 7.5) * 0.08;
       this.rightArmPivot.rotation.x = damp(this.rightArmPivot.rotation.x, -1.55 + sipWave, 14, dt);
       this.rightArmPivot.rotation.z = damp(this.rightArmPivot.rotation.z, 0.28, 14, dt);
+      this.handAttachPoint.rotation.set(0, 0, 0);
+    } else if (this.hasTorch && !physics.isSwimming) {
+      // Braço direito erguido suavemente à frente segurando a tocha vertical para iluminar o caminho!
+      const walkBob = Math.sin(phase) * 0.065 * speed;
+      const targetArmX = -1.18 + walkBob + breath * 0.02;
+      const targetArmZ = -0.22;
+      this.rightArmPivot.rotation.x = damp(this.rightArmPivot.rotation.x, targetArmX, 14, dt);
+      this.rightArmPivot.rotation.z = damp(this.rightArmPivot.rotation.z, targetArmZ, 12, dt);
+      // Compensa a rotação do braço para manter o cabo da tocha firme e levemente inclinado à frente
+      this.handAttachPoint.rotation.set(
+        -this.rightArmPivot.rotation.x - physics.leanPitch + 0.18,
+        0,
+        -this.rightArmPivot.rotation.z * 0.65
+      );
+    } else if (!isDrinking) {
+      this.handAttachPoint.rotation.set(0, 0, 0);
     }
 
     // Olhar suave da cabeça

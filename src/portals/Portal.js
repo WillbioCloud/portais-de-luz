@@ -111,6 +111,7 @@ export class Portal {
     this.label = config.label || 'Portal';
     this.variant = config.variant || 'arch';
     this.isWoodHouse = this.variant === 'wood-house';
+    this.isStoneWall = this.variant === 'stone-wall';
 
     this.hasDoor = Boolean(config.hasDoor);
     this.staticOpenDoor = Boolean(config.staticOpenDoor) && !this.hasDoor;
@@ -124,7 +125,7 @@ export class Portal {
     this.doorCollider = null;
     this.doorLabel = config.doorLabel || 'Abrir porta do portal';
 
-    // Dimensões da abertura (porta de casa tem proporção retangular residencial clássica)
+    // Dimensões da abertura por variante arquitetônica
     if (this.isWoodHouse) {
       this.openHalfWidth = config.openHalfWidth || 0.94;
       this.sideHeight = config.sideHeight || 2.46;
@@ -136,6 +137,17 @@ export class Portal {
       this.step2RadiusX = 1.22;
       this.step2RadiusZ = 0.54;
       this.step2Height = 0.12;
+    } else if (this.isStoneWall) {
+      this.openHalfWidth = config.openHalfWidth || 1.22;
+      this.sideHeight = config.sideHeight || 2.25;
+      this.archRadius = this.openHalfWidth;
+      this.totalOpenHeight = this.sideHeight + this.archRadius;
+      this.step1RadiusX = 2.35;
+      this.step1RadiusZ = 1.25;
+      this.step1Height = 0.08;
+      this.step2RadiusX = 1.82;
+      this.step2RadiusZ = 0.82;
+      this.step2Height = 0.16;
     } else {
       this.openHalfWidth = config.openHalfWidth || 1.12;
       this.sideHeight = config.sideHeight || 2.15;
@@ -192,6 +204,9 @@ export class Portal {
       if (this.hasDoor || this.staticOpenDoor) {
         this._buildWoodenHouseDoor();
       }
+    } else if (this.isStoneWall) {
+      this._buildStoneWallEmbeddedDoorway();
+      this._buildPortalVeil();
     } else {
       this._buildSculptedDoorway();
       this._buildPortalVeil();
@@ -427,6 +442,173 @@ export class Portal {
     });
 
     this.doorPivot.rotation.y = this.staticOpenDoor ? -1.72 : this.doorAngle;
+  }
+
+  /**
+   * Portal ancestral de pedras irregulares esculpidas e embutidas diretamente na parede rochosa
+   * (zero BoxGeometry!): aduelas megalíticas facetadas, ombreiras rochosas fundidas ao paredão,
+   * soleira de laje bruta e fissuras/runas sutis brilhando em verde-esmeralda e ouro da Floresta!
+   */
+  _buildStoneWallEmbeddedDoorway() {
+    const darkRockMat = new THREE.MeshStandardMaterial({
+      color: this.stoneColor,
+      roughness: 0.90,
+      metalness: 0.04,
+      flatShading: true,
+    });
+
+    const mossRockMat = new THREE.MeshStandardMaterial({
+      color: this.stoneColor.clone().lerp(new THREE.Color('#3a5743'), 0.32),
+      roughness: 0.88,
+      metalness: 0.03,
+      flatShading: true,
+    });
+
+    const runeMat = new THREE.MeshStandardMaterial({
+      color: '#a8ffcf',
+      emissive: this.colorPrimary.clone().lerp(this.colorSecondary, 0.35),
+      emissiveIntensity: 1.35,
+      roughness: 0.25,
+    });
+
+    // Helper para esculpir um bloco de pedra irregular orgânico (Icosahedron deformado deterministicamente)
+    const createSculptedStoneBlock = (rx, ry, rz, seed, mat = darkRockMat) => {
+      const geo = new THREE.IcosahedronGeometry(1.0, 2);
+      const pos = geo.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const vx = pos.getX(i);
+        const vy = pos.getY(i);
+        const vz = pos.getZ(i);
+        // Achata suavemente os polos/faces para aspecto de bloco megalítico talhado à mão
+        const flatten = 0.86 + 0.14 * Math.cos(vx * 3.1 + seed) * Math.sin(vy * 2.7 - seed * 1.3);
+        const crag = 1.0 + Math.sin(vx * 5.2 + vz * 4.4 + seed * 2.1) * 0.08;
+        pos.setXYZ(i, vx * rx * flatten * crag, vy * ry * flatten, vz * rz * crag);
+      }
+      geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      return mesh;
+    };
+
+    // 1. Lajes brutas de soleira encaixadas no chão da caverna
+    const slab1Geo = createBeveledTimberGeometry(this.step1RadiusX * 1.9, this.step1RadiusZ * 1.6, 0.10, 0.28, 0.025);
+    slab1Geo.rotateX(-Math.PI / 2);
+    const slab1 = new THREE.Mesh(slab1Geo, darkRockMat);
+    slab1.position.set(0, 0.04, 0.12);
+    slab1.receiveShadow = true;
+    this.group.add(slab1);
+
+    const slab2Geo = createBeveledTimberGeometry(this.step2RadiusX * 1.85, this.step2RadiusZ * 1.55, 0.11, 0.22, 0.024);
+    slab2Geo.rotateX(-Math.PI / 2);
+    const slab2 = new THREE.Mesh(slab2Geo, mossRockMat);
+    slab2.position.set(0, 0.11, 0.05);
+    slab2.receiveShadow = true;
+    this.group.add(slab2);
+
+    // 2. Paredão rochoso envolvente atrás/ao redor do vão (funde o portal diretamente na rocha do corredor!)
+    [-1, 1].forEach((side) => {
+      for (let tier = 0; tier < 4; tier++) {
+        const by = 0.48 + tier * 0.92;
+        const bx = side * (this.openHalfWidth + 0.95 + (tier % 2) * 0.22);
+        const wallBoulder = createSculptedStoneBlock(
+          0.95 + (tier % 2) * 0.22,
+          0.68,
+          0.78,
+          side * 3.1 + tier * 1.7,
+          tier % 2 === 0 ? darkRockMat : mossRockMat
+        );
+        wallBoulder.position.set(bx, by, -0.28);
+        wallBoulder.rotation.set(0.05 * side, side * 0.12, (tier % 2 - 0.5) * 0.08);
+        this.group.add(wallBoulder);
+      }
+    });
+
+    // Massa rochosa superior fechando entre o arco de pedras e o teto do corredor
+    for (let k = -2; k <= 2; k++) {
+      const crownMass = createSculptedStoneBlock(
+        1.05,
+        0.78,
+        0.85,
+        k * 2.3 + 9.1,
+        Math.abs(k) === 1 ? mossRockMat : darkRockMat
+      );
+      crownMass.position.set(k * 0.95, this.step2Height + this.sideHeight + this.openHalfWidth + 0.65 - Math.abs(k) * 0.18, -0.32);
+      this.group.add(crownMass);
+    }
+
+    // 3. Ombreiras laterais (4 blocos megalíticos empilhados de cada lado do vão)
+    const baseY = this.step2Height;
+    const jambX = this.openHalfWidth + 0.34;
+    [-1, 1].forEach((side) => {
+      for (let j = 0; j < 4; j++) {
+        const hStep = this.sideHeight / 4;
+        const block = createSculptedStoneBlock(
+          0.38 + (j === 0 ? 0.07 : 0),
+          hStep * 0.56,
+          0.46,
+          side * 5.4 + j * 2.2,
+          j === 1 ? mossRockMat : darkRockMat
+        );
+        block.position.set(side * jambX, baseY + (j + 0.5) * hStep, 0.02);
+        block.rotation.y = side * (j % 2 === 0 ? 0.06 : -0.05);
+        this.group.add(block);
+
+        // Fissura rúnica sutil iluminada entre os blocos de pedra
+        if (j < 3) {
+          const runeCurve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(side * (jambX - 0.22), baseY + (j + 1) * hStep, 0.36),
+            new THREE.Vector3(side * jambX, baseY + (j + 1) * hStep + 0.03, 0.40),
+            new THREE.Vector3(side * (jambX + 0.18), baseY + (j + 1) * hStep - 0.02, 0.35),
+          ]);
+          const fissure = new THREE.Mesh(new THREE.TubeGeometry(runeCurve, 8, 0.014, 6, false), runeMat);
+          this.group.add(fissure);
+        }
+      }
+    });
+
+    // 4. Arco superior de 9 aduelas (voussoirs) de pedra esculpida + pedra-chave (keystone) central
+    const archCenterY = baseY + this.sideHeight;
+    const archR = this.openHalfWidth + 0.30;
+    const voussoirCount = 9;
+    for (let i = 0; i < voussoirCount; i++) {
+      const t = (i + 0.5) / voussoirCount;
+      const theta = Math.PI * (1 - t);
+      const isKeystone = i === Math.floor(voussoirCount / 2);
+      const vx = Math.cos(theta) * archR;
+      const vy = archCenterY + Math.sin(theta) * archR + (isKeystone ? 0.06 : 0);
+
+      const block = createSculptedStoneBlock(
+        isKeystone ? 0.34 : 0.28,
+        isKeystone ? 0.44 : 0.34,
+        isKeystone ? 0.52 : 0.44,
+        i * 3.7 + 1.2,
+        isKeystone || i % 3 === 0 ? mossRockMat : darkRockMat
+      );
+      block.position.set(vx, vy, isKeystone ? 0.06 : 0.02);
+      block.rotation.z = theta - Math.PI * 0.5;
+      this.group.add(block);
+
+      // Runas verticais sutis na pedra-chave e aduelas principais
+      if (isKeystone || i === 2 || i === 6) {
+        const rCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(vx * 0.94, vy - 0.12, 0.42),
+          new THREE.Vector3(vx, vy + 0.02, 0.46),
+          new THREE.Vector3(vx * 1.04, vy + 0.15, 0.42),
+        ]);
+        const rune = new THREE.Mesh(new THREE.TubeGeometry(rCurve, 8, 0.016, 6, false), runeMat);
+        this.group.add(rune);
+      }
+    }
+
+    // Fechamento escuro atrás do véu para que não vaze nada pelo fundo da parede
+    const backSealGeo = new THREE.CircleGeometry(this.openHalfWidth + 0.65, 24);
+    const backSeal = new THREE.Mesh(
+      backSealGeo,
+      new THREE.MeshBasicMaterial({ color: '#07140e' })
+    );
+    backSeal.position.set(0, baseY + this.sideHeight * 0.68, -0.18);
+    this.group.add(backSeal);
   }
 
   _buildSculptedDoorway() {

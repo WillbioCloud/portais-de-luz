@@ -13,6 +13,8 @@ export class PhysicsWorld {
     this.walkableSurfaces = []; // pedras escaláveis, píer, plataformas orgânicas
     this.groundHeightFn = () => 0;
     this.waterHeightFn = null;
+    this.boundaryConstraintFn = null;
+    this.ceilingHeightFn = null;
     this.worldRadiusLimit = 85;
   }
 
@@ -21,7 +23,64 @@ export class PhysicsWorld {
     this.walkableSurfaces.length = 0;
     this.groundHeightFn = () => 0;
     this.waterHeightFn = null;
+    this.boundaryConstraintFn = null;
+    this.ceilingHeightFn = null;
     this.worldRadiusLimit = 85;
+  }
+
+  /**
+   * Registra restrição contínua de fronteira/SDF (ex.: paredes orgânicas de caverna).
+   * fn(x, z) deve retornar { sdf, nx, nz }, onde sdf < 0 é área interna caminhável,
+   * sdf >= 0 é rocha sólida e (nx, nz) é a normal unitária apontando para DENTRO da área caminhável.
+   */
+  setCaveBoundsFn(fn) {
+    this.boundaryConstraintFn = fn || null;
+  }
+
+  addBoundaryConstraint(fn) {
+    this.boundaryConstraintFn = fn || null;
+  }
+
+  /**
+   * Registra função opcional de altura do teto (ex.: túneis e salão abobadado da caverna).
+   */
+  setCeilingHeightFn(fn) {
+    this.ceilingHeightFn = fn || null;
+  }
+
+  getCeilingHeight(x, z) {
+    return this.ceilingHeightFn ? this.ceilingHeightFn(x, z) : Infinity;
+  }
+
+  evaluateBoundary(x, z) {
+    return this.boundaryConstraintFn ? this.boundaryConstraintFn(x, z) : null;
+  }
+
+  /**
+   * Garante que um ponto 3D da câmera permaneça dentro da caverna (longe das paredes, chão e teto).
+   */
+  clampCameraPoint(lookAt, point, wallClearance = 0.42, ceilingClearance = 0.38) {
+    if (this.boundaryConstraintFn) {
+      for (let k = 0; k < 3; k++) {
+        const b = this.boundaryConstraintFn(point.x, point.z);
+        if (!b || b.sdf <= -wallClearance) break;
+        const push = b.sdf + wallClearance;
+        point.x += b.nx * push;
+        point.z += b.nz * push;
+      }
+    }
+    const groundY = this.getGroundHeight(point.x, point.z, lookAt ? lookAt.y : Infinity);
+    if (point.y < groundY + 0.28) {
+      point.y = groundY + 0.28;
+    }
+    if (this.ceilingHeightFn) {
+      const ceilY = this.ceilingHeightFn(point.x, point.z);
+      const maxY = Math.max(groundY + 0.45, ceilY - ceilingClearance);
+      if (point.y > maxY) {
+        point.y = maxY;
+      }
+    }
+    return point;
   }
 
   setGroundHeightFn(fn) {
@@ -260,6 +319,35 @@ export class PhysicsWorld {
             collided = true;
             pushedThisIter = true;
           }
+        }
+      }
+
+      // Restrição contínua de paredes orgânicas por SDF (ex.: Caverna Escura)
+      if (this.boundaryConstraintFn) {
+        const wallMargin = capsuleRadius + 0.16;
+        const b = this.boundaryConstraintFn(position.x, position.z);
+        if (b && b.sdf > -wallMargin) {
+          const pen = b.sdf + wallMargin;
+          position.x += b.nx * pen;
+          position.z += b.nz * pen;
+
+          const vn = velocity.x * b.nx + velocity.z * b.nz;
+          if (vn < 0) {
+            velocity.x -= vn * b.nx;
+            velocity.z -= vn * b.nz;
+          }
+          collided = true;
+          pushedThisIter = true;
+        }
+      }
+
+      // Limite superior de teto rochoso (quando em túneis/cavernas)
+      if (this.ceilingHeightFn) {
+        const ceilY = this.ceilingHeightFn(position.x, position.z);
+        if (position.y + capsuleHeight > ceilY - 0.12) {
+          position.y = Math.min(position.y, ceilY - 0.12 - capsuleHeight);
+          if (velocity.y > 0) velocity.y = 0;
+          collided = true;
         }
       }
 
